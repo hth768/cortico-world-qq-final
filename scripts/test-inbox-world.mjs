@@ -9,6 +9,6 @@ const require = createRequire(import.meta.url);
 const loader = require.resolve('tsx', { paths: [repo, framework] });
 const result = spawnSync(process.execPath, ['--import', pathToFileURL(loader).href,
   '--import', pathToFileURL(resolve(framework, 'src/extensions/runtime.ts')).href,
-  '--test', 'tests/inbox-world.test.ts'], { cwd: repo, stdio: 'inherit', windowsHide: true });
+  '--test', 'tests/inbox-world.test.ts', 'tests/sending.test.ts'], { cwd: repo, stdio: 'inherit', windowsHide: true });
 if (result.error) throw result.error;
 process.exitCode = result.status ?? 1;

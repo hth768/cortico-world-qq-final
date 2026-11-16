@@ -1,5 +1,9 @@
+import { GroupReceiver, type GroupInboxItem, type GroupDeliveryKind } from './group-receiver.ts';
+import { attachStickerPoolImage, attachStickerPoolImageToNodes, dropStickerSentinel, isSoloStickerTag, markStickerPoolTag, scrubStickerPoolSentinels, stickerImageSegments } from './sticker-tag.ts';
+import { shrinkFolder, shrinkSticker } from './sticker-shrink.ts';
+import { StickerPool, shouldAttachSticker } from './sticker-pool.ts';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync, readdirSync, openSync, statSync, unlinkSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync, readdirSync, openSync, statSync, appendFileSync, unlinkSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { imageAttachments } from './image-attachments.ts';
 import { downloadBytes } from './download.ts';
@@ -8,11 +12,11 @@ import { createConnection, isIP } from 'node:net';
 import { type BlobInput, type EventEnvelope, type Language, type Logger, type PromptDocDecl, type ToolCallContext, type ToolDef, type ToolSpec, type World, type WorldWebUiDecl, type WorldHost, type WorldLamp, type WorldPanelDecl, type WorldStreamSocket } from 'cortico/core/types.ts';
 import { OneBotDriver } from './driver.ts';
 import { QZonePoster, type QZoneConfig, type QZoneEventEnvelope } from './qzone.ts';
-import { QQ_CONFIG_GROUP, QQ_VOICE_GROUP, QQ_ASR_GROUP, QQ_DEFAULTS, normalizeConfig, toIds, type QQConfigSection, type QQWorldConfig } from './config.ts';
+import { QQ_CONFIG_GROUP, QQ_VOICE_GROUP, QQ_ASR_GROUP, QQ_PATCH_KEYS, QQ_DEFAULTS, normalizeConfig, toIds, type QQConfigSection, type QQWorldConfig } from './config.ts';
 import { transcribeRecord, transcribeAudioBytes, synthesizeVoice, checkVoiceDeps, voiceReady, splitIntoSentences, type RuntimeVoiceCfg } from './voice.ts';
-import { isAbsolute, join, dirname } from 'node:path';
+import { isAbsolute, join, dirname, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { resolveLibraryImage, buildOutgoing, eventClock, eventTs, renderIncoming, renderSegmentsPlain, splitReplyIntoMessages } from './normalize.ts';
+import { resolveLibraryImage, buildOutgoing, countChars, planReply, sendIntervalForChars, eventClock, eventTs, renderIncoming, renderSegmentsPlain, splitReplyIntoMessages } from './normalize.ts';
 import { forwardSource as inferForwardSource } from './forward-source.ts';
 import { externalDataBlock } from './external-data.ts';
 import { QQInbox, shouldQueue } from './inbox.ts';
@@ -147,6 +151,7 @@ export class QQWorld implements World {
   private readonly knownMessages = new Map<string, { conv: string; ts: number; self?: boolean }>();
   private readonly groupHistory = new Map<string, Array<{ id: number | undefined; selfId: number; text: string }>>();
   private readonly groupLastDelivery = new Map<string, number>();
+  private readonly groupReceiver: GroupReceiver;
   private readonly groupPending = new Map<string, { event: OneBotMessage; timer: ReturnType<typeof setTimeout> }>();
   /** 最近收到的图片 URL 缓冲（供 qq_view_image 主动重看，无需事件里带 URL）。 */
   // 只缓存本账号已实际处理过的最近 50 条媒体消息，按会话和 QQ 消息号定位。
@@ -186,6 +191,8 @@ export class QQWorld implements World {
   private _tapBuf = '';
   private readonly _sentThisTurn = new Set<string>();
   /** 群成员昵称→QQ 缓存（懒加载，供按昵称 @人/戳人）。groupId -> (小写名->qq)。 */
+  private stickerPool: StickerPool | null = null;
+  private stickerPoolDirAbs = '';
   private readonly memberIndex = new Map<number, Map<string, number>>();
   private stickerDirAbs = '';
   private imageDirAbs = '';
@@ -232,6 +239,24 @@ export class QQWorld implements World {
     this.stateFile = dataDir ? join(dataDir, 'qqbot-known-messages.json') : '';
     this.inbox = new QQInbox(dataDir ? join(dataDir, 'qqbot-inbox.json') : '',
       () => this.log.warn('QQ 未读箱读写失败，请检查实例数据目录的空间与权限。'));
+    this.groupReceiver = new GroupReceiver(this.inbox, {
+      config: () => this.config,
+      allowed: (address, selfId) => this.inboxAllowed(address, selfId),
+      paused: () => this.stopped || !this.host || !this.identity || ((this.host as WorldHost & { isPaused?: () => boolean }).isPaused?.() ?? false),
+      enqueue: task => this.enqueue(task),
+      deliver: (items, kind, valid) => this.deliverGroupItems(items, kind, valid),
+      log: (kind, address, count) => {
+        this.log.info('群消息投递', { kind, address, count });
+        const file = this.config.wakeLogFile.trim();
+        if (!file) return;
+        try {
+          const path = isAbsolute(file) ? file : join(this.dataDir || this.packageDir, file);
+          mkdirSync(dirname(path), { recursive: true });
+          // 记录事件类型和数量，不把群聊原文写入诊断日志。
+          appendFileSync(path, JSON.stringify({ at: new Date().toISOString(), kind, address, count }) + '\n', { mode: 0o600 });
+        } catch { this.log.warn('唤醒日志写入失败'); }
+      },
+    });
     const mediaRoot = this.dataDir || this.packageDir;
     this.emojiDirAbs = resolveConfiguredDir(this.config.emojiDir, mediaRoot);
     this.stickerDirAbs = resolveConfiguredDir(this.config.sticker.dir, mediaRoot, this.emojiDirAbs);
@@ -364,7 +389,10 @@ export class QQWorld implements World {
     this.host = this.wrapHost(host);
     this.log = this.host.log.child('qq');
     this.inbox.load();
+    this.groupReceiver.resume();
     this.pruneInbox();
+    if (this.config.stickerPoolDir.trim()) this.getStickerPool()?.prepare();
+    if (this.config.stickerPoolShrinkOnStart) void this.shrinkStickerPoolOnStart();
     this.gaps = new GapRecovery({
       stateFile: this.dataDir ? join(this.dataDir, 'qqbot-gap-cursor.json') : '',
       log: this.log.child('gap'),
@@ -930,6 +958,7 @@ export class QQWorld implements World {
     this.stickerSources.clear();
     for (const pending of this.groupPending.values()) clearTimeout(pending.timer);
     this.groupPending.clear();
+    this.groupReceiver.stop();
     this.groupHistory.clear();
     this.stickers?.flush();
     this.images?.flush();
@@ -1282,6 +1311,19 @@ export class QQWorld implements World {
       if (this.processedIds.size > 60000) this.processedIds.clear();
     }
     const conv = this.ensureConv(kind, id);
+    if (!stale && kind === 'group' && this.config.receiveMode === 'batch') {
+      const delivery = this.msgChain.then(async () => {
+        if (!this.stopped && this.config.gapRecovery.enabled && this.inboxAllowed(address, event.self_id)) {
+          if (!await this.groupReceiver.accept(event, address, !this.queueMessage(event, address))) {
+            if (this.queueMessage(event, address)) this.inbox.add(address, { kind: 'message', event }, Number(event.self_id) || 0);
+            else await this.handleMessage(event, conv, this.resolveSender(event, kind, id));
+          }
+        }
+      });
+      this.msgChain = delivery.catch(() => {});
+      await delivery;
+      return;
+    }
     if (stale || this.queueMessage(event, address)) {
       this.inbox.add(conv.address, { kind: 'message', event }, Number(event.self_id) || 0);
       // 记入已见索引：下次重启/再次补收时不会再往未读箱里堆同一条。
@@ -1387,6 +1429,7 @@ export class QQWorld implements World {
         history.push({ id: ev.message_id, selfId: ev.self_id, text: `${eventTs(this.config.timezone, new Date((ev.time ?? Date.now() / 1000) * 1000))} ${sender.name}(QQ:${sender.userId})：${body.slice(0, 2000)}${body.length > 2000 ? '[后续正文已省略]' : ''}` });
         this.groupHistory.set(conv.address, history.slice(-200));
       }
+      if (kind === 'group' && await this.groupReceiver.accept(ev, conv.address, !this.queueMessage(ev, conv.address))) return;
       if (this.queueMessage(ev, conv.address)) {
         this.inbox.add(conv.address, { kind: 'message', event: ev }, Number(ev.self_id) || 0);
       } else if (kind === 'group' && this.config.inputMinIntervalSec > 0 &&
@@ -1420,7 +1463,7 @@ export class QQWorld implements World {
       : /\[CQ:reply,id=([^,\]]+)/.exec(String(ev.message ?? ''))?.[1];
     const known = reply != null ? this.knownMessages.get(String(reply)) : undefined;
     return shouldQueue(this.config.receiveMode, ev, this.identity?.selfId ?? ev.self_id, {
-      keywords: this.config.triggerKeywords,
+      keywords: [...this.config.triggerKeywords, ...this.config.wakeWords.split(/[\s,，、;；]+/).filter(Boolean)],
       replyToSelf: this.config.replyWake && known?.self === true && known.conv === address,
     });
   }
@@ -1602,7 +1645,43 @@ export class QQWorld implements World {
     return { userId, name, card: s.card, role, title };
   }
 
-  private async handleMessage(ev: OneBotMessage, conv: Conv, sender: QQSenderBrief, manual = false): Promise<void> {
+  private async deliverGroupItems(items: GroupInboxItem[], kind: GroupDeliveryKind, valid: () => boolean): Promise<void> {
+    const host = this.host!;
+    const events: Parameters<WorldHost['pushEvent']>[0][] = [];
+    const capture: WorldHost = { ...host, pushEvent: async event => {
+      events.push(event);
+      return event as never;
+    } };
+    const address = items[0].address;
+    const conv = this.ensureConv('group', Number(address.split(':')[1]));
+    const history = this.groupHistory.get(address) ?? [];
+    const firstIndex = history.findIndex(i => i.id === items[0].event.message_id);
+    const context = this.config.historyBackfillLimit > 0 && kind !== 'batch' && firstIndex > 0
+      ? history.slice(0, firstIndex).filter(i => i.selfId === items[0].selfId).slice(-this.config.historyBackfillLimit) : [];
+    for (const item of items) {
+      if (!valid()) throw new Error('群消息投递条件已改变');
+      await this.handleMessage(item.event, conv, this.resolveSender(item.event, 'group', conv.id), false, capture);
+    }
+    if (!valid()) throw new Error('群消息投递条件已改变');
+    if (!events.length) throw new Error('群消息未生成可投递内容');
+    const collect = (key: string) => events.flatMap(e => Array.isArray(e.meta?.[key]) ? e.meta[key] as unknown[] : []);
+    const blobs = events.flatMap(e => e.blobs ?? []);
+    await host.pushEvent({
+      type: 'qq.message', source: SOURCE, origin: 'external', ts: eventTs(this.config.timezone), senderKey: address,
+      text: `【QQ群 ${conv.label}（群号 ${conv.id}）${kind === 'batch' ? '批量消息，按需参与，不必逐条回复' : '唤醒/对话消息，按时间顺序合并'}】\n${context.length ? `【此前群聊片段，仅供参考】\n${context.map(i => i.text).join('\n')}\n` : ''}${events.map(e => e.text).filter(Boolean).join('\n\n')}`,
+      blobs: blobs.length ? blobs : undefined,
+      meta: { conv: address, channel: 'qq', batch: kind === 'batch', batchCount: items.length,
+        receiveKind: kind, atMe: kind !== 'batch',
+        messageIds: items.map(i => String(i.event.message_id ?? '')).filter(Boolean),
+        messages: events.map(e => e.meta), fileFiles: collect('fileFiles'), fileMeta: collect('fileMeta'), videoFiles: collect('videoFiles') },
+    }, { trigger: 'flush' });
+    const ids = new Set([...items.map(i => i.event.message_id), ...context.map(i => i.id)]);
+    this.groupHistory.set(address, (this.groupHistory.get(address) ?? []).filter(i => !ids.has(i.id)));
+    this.groupLastDelivery.set(address, Date.now());
+    if (kind !== 'batch') this._pendingReplyConvs.add(address);
+  }
+
+  private async handleMessage(ev: OneBotMessage, conv: Conv, sender: QQSenderBrief, manual = false, captureHost?: WorldHost): Promise<void> {
     // 记录本会话最近一次说话人，作为后续管理员操作（撤消息/禁言等）的「指挥官」归属。
     if (sender.userId) this.callerByConv.set(conv.address, { userId: sender.userId, at: manual ? (ev.time || 0) * 1000 : Date.now() });
     // 收到即索引 message_id → 会话（防串台核心：引用回复与跨会话校验都靠它，对齐内置）。
@@ -1610,7 +1689,7 @@ export class QQWorld implements World {
       this.knownMessages.set(String(ev.message_id), { conv: conv.address, ts: Date.now() });
       this.scheduleSaveState();
     }
-    const host = this.deliveryHost(manual);
+    const host = captureHost ?? this.deliveryHost(manual);
     const segs: OneBotSegment[] =
       typeof ev.message === 'string' ? [{ type: 'text', data: { text: ev.message } }] : (ev.message ?? []);
     const selfId = this.identity?.selfId ?? 0;
@@ -1652,8 +1731,8 @@ export class QQWorld implements World {
     if (fwdSeg) {
       const fwdId = String((fwdSeg as { data: { id: string } }).data.id ?? '');
       if (fwdId) {
-        const forward = this.lookupForward(fwdId, conv, ev.message_id ?? '', manual);
-        if (manual) await forward;
+        const forward = this.lookupForward(fwdId, conv, ev.message_id ?? '', manual, captureHost);
+        if (manual || captureHost) await forward;
         else void forward.catch(() => this.log.warn('合并转发补充事件投递失败。'));
       }
     }
@@ -1826,12 +1905,12 @@ export class QQWorld implements World {
     const triggerIndex = historyEntries.findIndex(item => item.id === ev.message_id);
     const history = triggerIndex < 0 ? [] : historyEntries.slice(0, triggerIndex);
     const backfillLimit = this.config.inputMinIntervalSec > 0 ? this.config.inputMaxMessagesPerWindow - 1 : this.config.historyBackfillLimit;
-    const backfill = !manual && conv.kind === 'group' && backfillLimit > 0 ? history.slice(-backfillLimit) : [];
+    const backfill = !captureHost && !manual && conv.kind === 'group' && backfillLimit > 0 ? history.slice(-backfillLimit) : [];
     const historyText = backfill.length
       ? `【上次投递以来的群聊片段，按时间顺序${history.length > backfill.length ? `，更早 ${history.length - backfill.length} 条已省略` : ''}${historyEntries.length >= 200 ? '，缓冲最多保留200条，可能还有更早记录未包含' : ''}】\n${backfill.map(item => item.text).join('\n')}\n【本次触发消息】\n` : '';
     this.log.info('HANDLE_PUSH pre kind=' + conv.kind);
     // 记录"应当回复"的会话，供回合收束时兜底自动发送（模型若只输出文本未调 qq_send）。
-    if (!manual && (conv.kind === 'private' || atMe)) this._pendingReplyConvs.add(conv.address);
+    if (!captureHost && !manual && (conv.kind === 'private' || atMe)) this._pendingReplyConvs.add(conv.address);
     try {
       await host.pushEvent({
         type: 'qq.message',
@@ -1843,6 +1922,7 @@ export class QQWorld implements World {
         meta: { ...baseMeta, sender: senderTag },
         blobs: blobs.length ? blobs : undefined,
         }, { trigger: atMe ? 'flush' : 'debounce' });
+        if (captureHost) return;
         if (manual) this.groupHistory.set(conv.address, (this.groupHistory.get(conv.address) ?? []).filter(item => item.id !== ev.message_id));
         else {
           this.groupHistory.set(conv.address, triggerIndex < 0 ? historyEntries : historyEntries.slice(triggerIndex + 1));
@@ -2084,8 +2164,10 @@ export class QQWorld implements World {
     if (!raw) return null;
     if (/^\d{5,}$/.test(raw)) return Number(raw);
     if (groupId == null) return null;
-    const idx = await this.ensureMemberIndex(groupId);
-    return idx.get(raw.toLowerCase()) ?? null;
+    try {
+      const idx = await this.ensureMemberIndex(groupId);
+      return idx.get(raw.toLowerCase()) || null;
+    } catch { return null; }
   }
 
   /** 懒加载某群成员昵称→QQ 索引（card/昵称/头衔都登记，小写匹配）。 */
@@ -2098,13 +2180,34 @@ export class QQWorld implements World {
       for (const m of list) {
         const qq = Number(m.user_id);
         if (!qq) continue;
-        if (m.card) idx.set(String(m.card).toLowerCase(), qq);
-        if (m.nickname) idx.set(String(m.nickname).toLowerCase(), qq);
-        if (m.title) idx.set(String(m.title).toLowerCase(), qq);
+        if (m.card) { const key = String(m.card).trim().toLowerCase(); idx.set(key, idx.has(key) && idx.get(key) !== qq ? 0 : qq); }
+        if (m.nickname) { const key = String(m.nickname).trim().toLowerCase(); idx.set(key, idx.has(key) && idx.get(key) !== qq ? 0 : qq); }
+        if (m.title) { const key = String(m.title).trim().toLowerCase(); idx.set(key, idx.has(key) && idx.get(key) !== qq ? 0 : qq); }
       }
     }
     this.memberIndex.set(groupId, idx);
     return idx;
+  }
+
+  private async resolveNicknameMentions(segments: OneBotSegment[], groupId: number | null, address: string): Promise<void> {
+    let unresolved = 0;
+    for (let i = 0; i < segments.length; i++) {
+      const seg = segments[i];
+      if (seg.type !== 'at') continue;
+      const raw = seg.data.qq;
+      if (typeof raw === 'number' || /^\d{5,}$/.test(String(raw))) continue;
+      const label = String(seg.data.name ?? raw ?? '').replace(/^@/, '').trim();
+      const qq = label ? await this.resolveQQ(groupId, label) : null;
+      if (qq != null) {
+        segments[i] = { type: 'at', data: { qq } };
+      } else {
+        unresolved++;
+        segments[i] = { type: 'text', data: { text: `@${label}` } };
+      }
+    }
+    if (unresolved > 0) {
+      this.log.warn('@昵称无法解析成 QQ 号，已降级为普通文本', { address, groupId, count: unresolved });
+    }
   }
 
   /** 解析发送目标（对齐内置 qq 的 `to` 字符串：group:<id> / private:<id>）。 */
@@ -2175,9 +2278,9 @@ export class QQWorld implements World {
   }
 
   /** 展开合并转发消息并作为补充事件投递（对齐内置 qq 的 lookupForward）。 */
-  private async lookupForward(resId: string, conv: Conv, ofMessageId: number | string, manual = false): Promise<void> {
+  private async lookupForward(resId: string, conv: Conv, ofMessageId: number | string, manual = false, captureHost?: WorldHost): Promise<void> {
     const driver = this.driver;
-    const host = this.host ? this.deliveryHost(manual) : null;
+    const host = captureHost ?? (this.host ? this.deliveryHost(manual) : null);
     if (!driver || !host) return;
     await driver
       .getForwardMessages(resId, this.config.forwardExpandLimit)
@@ -2378,14 +2481,119 @@ export class QQWorld implements World {
     return null;
   }
 
+  /** 按配置取（或重建）表情池；目录变了自动重扫。未配置返回 null。 */
+  private getStickerPool(): StickerPool | null {
+    const raw = this.config.stickerPoolDir.trim();
+    if (!raw) return null;
+    const abs = resolveConfiguredDir(raw, this.dataDir || this.packageDir);
+    if (!this.stickerPool || this.stickerPoolDirAbs !== abs) {
+      this.stickerPool = new StickerPool(abs, this.log as unknown as { info: (m: string, meta?: Record<string, unknown>) => void; warn: (m: string, meta?: Record<string, unknown>) => void });
+      this.stickerPoolDirAbs = abs;
+    }
+    return this.stickerPool;
+  }
+
+  /**
+   * 解析正文里的表情池标记并按概率决定是否附图：
+   * 命中 → 标记换成哨兵（拆句后用来定位气泡）；未命中/池空 → 直接删标记只发文字。
+   * `force` 为真时跳过概率直接掷一张（用于「单发表情」：整条正文只有一个标记，没图就等于什么都没发）。
+   */
+  private pickPoolSticker(text: string, force = false): { text: string; file: string | null; tagCount: number; solo: boolean } {
+    const hit = markStickerPoolTag(text);
+    const solo = hit.count > 0 && isSoloStickerTag(text);
+    if (hit.count === 0) return { text, file: null, tagCount: 0, solo: false };
+    // 不附图时只去掉定位哨兵：`hit.text` 里已经按需补过停顿逗号，
+    // 用 stripStickerPoolTags 重算会把这个逗号丢掉、又变成两句粘连。
+    const plain = dropStickerSentinel(hit.text);
+    const pool = this.getStickerPool();
+    if (!pool || pool.total === 0) {
+      if (pool) this.log.warn('表情池为空，本次只发文字', { dir: pool.directory });
+      return { text: plain, file: null, tagCount: hit.count, solo };
+    }
+    const chance = this.config.stickerPoolChance;
+    if (!force && !shouldAttachSticker(chance)) {
+      this.log.info('表情池：未中概率，只发文字', { chance, category: hit.category });
+      return { text: plain, file: null, tagCount: hit.count, solo };
+    }
+    const entry = pool.pick(hit.category);
+    if (!entry) return { text: plain, file: null, tagCount: hit.count, solo };
+    this.log.info('表情池：附加表情', { file: entry.file, category: entry.category, chance, requested: hit.category, ...(force ? { solo: true } : {}) });
+    return { text: hit.text, file: entry.file, tagCount: hit.count, solo };
+  }
+
+  /**
+   * 表情池图片发送前压尺寸：超过 `stickerPoolMaxSide` 的用 ffmpeg 等比缩到框内，结果缓存在
+   * 部署数据目录的 data/sticker-shrink 下复用。失败或未超限一律返回原图，不阻断发送。
+   */
+  private async shrinkPoolImage(file: string): Promise<string> {
+    const maxSide = this.config.stickerPoolMaxSide;
+    if (!Number.isFinite(maxSide) || maxSide <= 0) return file;
+    const root = this.dataDir || this.packageDir;
+    try {
+      return await shrinkSticker(file, {
+        maxSide,
+        cacheDir: join(root, 'data', 'sticker-shrink'),
+        ffmpegCandidates: buildFfmpegCandidates(this.config.asr.ffmpegPath, this.packageDir),
+        log: this.log as unknown as { info: (m: string, meta?: Record<string, unknown>) => void; warn: (m: string, meta?: Record<string, unknown>) => void },
+      });
+    } catch (e) {
+      this.log.warn('表情池：图片压缩异常，改发原图', { file, err: String(e) });
+      return file;
+    }
+  }
+
+  /** 启动时（开关打开时）把表情池里超尺寸的图整体压一次；失败只记日志，不影响启动。 */
+  private async shrinkStickerPoolOnStart(): Promise<void> {
+    const dirRaw = this.config.stickerPoolDir.trim();
+    const maxSide = this.config.stickerPoolMaxSide;
+    if (!dirRaw || !(maxSide > 0)) return;
+    const dir = resolveConfiguredDir(dirRaw, this.dataDir || this.packageDir);
+    if (!existsSync(dir)) return;
+    this.log.info('表情池：启动时压缩开始', { dir, maxSide });
+    try {
+      const r = await shrinkFolder(dir, {
+        maxSide,
+        ffmpegCandidates: buildFfmpegCandidates(this.config.asr.ffmpegPath, this.packageDir),
+        log: this.log as unknown as { info: (m: string, meta?: Record<string, unknown>) => void; warn: (m: string, meta?: Record<string, unknown>) => void },
+      });
+      this.log.info('表情池：启动时压缩结束', { scanned: r.scanned, shrunk: r.shrunk, skipped: r.skipped, failed: r.failed });
+    } catch (e) {
+      this.log.warn('表情池：启动时压缩异常', { err: String(e) });
+    }
+  }
+
   private async sendTo(address: string, text: string, replyMessageId?: number, atQQs?: number[], voiceRequested = false): Promise<string> {
     if (!this.driver) return '未连接到 NapCat。';
     // 模型(尤其 DeepSeek)常在回复里把换行写成字面 "\n"(反斜杠+字母n 两字符)。
     // OneBot 会原样发到 QQ 显示成字符,故这里归一化为真实换行符。
     text = text.replace(/\\n/g, '\n');
+    // 表情池：正文里的 [表情] / [表情:分类] 按概率换成一张图，图跟在标记所在的那句话后面。
+    // 「单发表情」（整条正文只有一个标记）在开关打开时跳过概率、必定出一张图——否则正文会被删空、一条都发不出去。
+    const soloSticker = this.config.stickerPoolSoloEnabled && isSoloStickerTag(text);
+    const poolSticker = this.pickPoolSticker(text, soloSticker);
+    if (poolSticker.tagCount > 0) text = poolSticker.text;
+    if (poolSticker.file) {
+      try {
+        const root = this.getStickerPool()!.directory;
+        const verified = resolveLibraryImage(relative(root, poolSticker.file), [root]);
+        if (!verified) throw new Error('表情文件已移除或超出表情池目录');
+        const file = await this.shrinkPoolImage(verified);
+        if (this.outgoingImageTransport() === 'base64') {
+          if (statSync(file).size > 20 * 1024 * 1024) throw new Error('表情图片超过 20 MiB');
+          poolSticker.file = `base64://${readFileSync(file).toString('base64')}`;
+        } else poolSticker.file = file;
+      } catch (e) { return QQWorld.SEND_FAILED + `表情图片未发送：${String(e)}`; }
+    }
+    // 单发表情却拿不到图（池空 / 分类目录空 / 概率没中）：直接报失败，不再假装「已发送 0/0 段」。
+    if (soloSticker && !poolSticker.file) {
+      const why = !this.getStickerPool()?.total ? '表情池里还没有图片' : '没抽到可用的图片（分类目录可能为空）';
+      this.log.warn('单发表情没有可用图片，本条未发送', { address, why });
+      return QQWorld.SEND_FAILED + `这条是单发表情，但${why}，所以什么都没发（请改写文字，或先往表情池里放图）。`;
+    }
     const norm = text.replace(/\s+/g, ' ').trim();
     const prev = this.dedupSends.get(address);
-    if (prev && prev.norm === norm && Date.now() - prev.ts < 6000) {
+    // 单发表情不去重：正文只剩一个哨兵，连发两个同类表情会被误判成「重复内容」。
+    if (!soloSticker && prev && prev.norm === norm && Date.now() - prev.ts < 6000) {
       this.log.info('发送去重：跳过 6s 内同会话相同内容', { address, len: norm.length });
       return '（去重：与刚刚发送的内容相同，已跳过重复发送）';
     }
@@ -2399,7 +2607,9 @@ export class QQWorld implements World {
       kind === 'group' ? { message_type: 'group', group_id: id } : { message_type: 'private', user_id: id };
     const wantVoice = this.config.voice.enabled && this.config.voice.tts && voiceRequested;
     if (wantVoice) {
-      const rec = await synthesizeVoice(text, address, this.driver, this.voiceRuntime(), this.log);
+      // 语音消息带不了图片：表情池标记在语音分支里直接去掉，别把哨兵念出来。
+      const voiceText = poolSticker.file ? dropStickerSentinel(text) : text;
+      const rec = await synthesizeVoice(voiceText, address, this.driver, this.voiceRuntime(), this.log);
       if (rec) {
         // QQ/NapCat 对「引用/@ + 语音」组合段的群聊渲染不稳定：手机端可能只显示
         // 引用头和空白气泡。语音必须单独作为 record 消息发送；引用/@ 仍由文字消息
@@ -2439,23 +2649,109 @@ export class QQWorld implements World {
       if (this.config.atPosition === 'tail') outgoing.push(...mentions);
       else outgoing.unshift(...mentions);
     }
-    const messages = splitReplyIntoMessages(outgoing, {
+    // 正文手写的「@昵称」在 buildOutgoing 里只能原样塞进 at 段的 qq 字段，而 OneBot
+    // 的 at 段 qq 必须是号码：传昵称会让 NapCat 回 retcode=1400，进而整条 send_msg
+    // 失败（表现为「已发送 0/N 段」）。这里用群成员名单把它换成真实 QQ 号；换不到就
+    // 降级成普通文本「@昵称」，保证这条消息本身还能发出去。
+    await this.resolveNicknameMentions(outgoing, kind === 'group' ? id : null, address);
+    const splitOpts = {
       splitBySentence: this.config.splitReplyBySentence,
       atPosition: this.config.atPosition,
       sentencesPerMessage: this.config.sentencesPerMessage,
       maxBytes: this.config.maxMessageBytes,
-    });
-    if (replyMessageId != null && messages.length) {
-      messages[0] = [{ type: 'reply', data: { id: replyMessageId } }, ...messages[0]];
+      minSentenceChars: this.config.splitMinSentenceChars,
+      noSplitChars: this.config.splitNoSplitChars,
+      forwardChars: this.config.splitForwardChars,
+    };
+    const plan = planReply(outgoing, splitOpts);
+    // 「表情单独发一条」：图片不塞进正文气泡，先单独发一张图、再发文字。
+    const separateSticker = !!poolSticker.file && this.config.stickerPoolSeparate;
+    let stickerSent = false;
+    let stickerFailed = false;
+    if (plan.mode === 'forward' && plan.nodes.length && poolSticker.file && !separateSticker) {
+      attachStickerPoolImageToNodes(plan.nodes, poolSticker.file);
+    }
+    // 超长回复改成「一张合并转发卡片」：内容都是本 bot 自己写的，node 身份就是 bot 自己。
+    if (plan.mode === 'forward' && plan.nodes.length) {
+      if (replyMessageId != null) plan.nodes[0].data.content.unshift({ type: 'reply', data: { id: String(replyMessageId) } });
+      if (separateSticker && poolSticker.file) {
+        for (const n of plan.nodes) scrubStickerPoolSentinels([n.data.content]);
+        try {
+          const r: any = await this.driver.callApi('send_msg', { ...paramsBase, message: stickerImageSegments(poolSticker.file) });
+          stickerSent = true;
+          this.recordGroupSpeak(address);
+          this.rememberSentMessage(address, r);
+          this.log.info('表情池：单独发送表情（先图后文）', { address, image: true });
+        } catch (e) {
+          stickerFailed = true;
+          this.log.warn('表情池单独发送失败，继续发文字', { address, err: String(e) });
+        }
+      }
+      const nodes = plan.nodes.map((n) => ({
+        type: 'node',
+        data: { user_id: this.identity?.selfId ?? 0, nickname: this.resolveSelfRef(), content: n.data.content },
+      }));
+      const params: Record<string, unknown> = { messages: nodes };
+      if (kind === 'group') params.group_id = id;
+      else params.user_id = id;
+      if (this.checkGroupSpeak(address)) return QQWorld.SEND_BLOCKED + `${stickerSent ? '表情已发送；' : ''}群聊发言频率已达上限，正文尚未发送。`;
+      try {
+        const r: any = await this.driver.callApi('send_forward_msg', params);
+        this.recordGroupSpeak(address);
+        this.recordAntiLoop(address);
+        this.rememberSentMessage(address, r);
+        this.dedupSends.set(address, { norm, ts: Date.now() });
+        this.log.info('超长回复改用合并转发', { address, chars: plan.chars, nodes: nodes.length });
+        return (stickerFailed ? QQWorld.SEND_FAILED + '表情图片未发送；' : '') + `已向 ${this.convLabel(address)} 用「合并转发」发出 ${nodes.length} 段（整段 ${plan.chars} 字，超过 ${this.config.splitForwardChars} 字的转发阈值）。`;
+      } catch (e) {
+        // 协议端不支持 send_forward_msg：回退成常规逐条发送，内容一个字都不丢。
+        this.log.warn('合并转发失败，回退普通分段发送', { address, chars: plan.chars, err: String(e) });
+      }
+    }
+    let messages = plan.mode === 'forward'
+      ? planReply(outgoing, { ...splitOpts, noSplitChars: 0, forwardChars: 0 }).groups
+      : plan.groups;
+    if (plan.mode === 'messages' && plan.reason !== 'split') {
+      this.log.info('超长回复不拆句，整段发送', { address, chars: plan.chars, threshold: this.config.splitNoSplitChars });
+    }
+    // 表情池图片：默认和标记所在的那条气泡同一条 send_msg 发出；
+    // 开了「表情单独发一条」或本条就是「单发表情」时，整张图提到最前面单独发一条。
+    let stickerHead = 0;
+    if (poolSticker.file && (separateSticker || soloSticker)) {
+      scrubStickerPoolSentinels(messages);
+      if (!stickerSent) {
+        messages = [stickerImageSegments(poolSticker.file), ...messages];
+        stickerHead = 1;
+        this.log.info(soloSticker ? '表情池：单发表情（只发一张图）' : '表情池：单独发送表情（先图后文）', { address, image: true });
+      }
+    } else if (poolSticker.file) {
+      attachStickerPoolImage(messages, poolSticker.file);
+    }
+    // 单发表情：正文本来就只有一个标记，洗干净后整组都是空文本，直接丢掉，只留那一张图。
+    if (soloSticker) {
+      messages = messages.filter((segs) => segs.some((s) => s.type !== 'text' || ((s.data as { text?: string }).text ?? '').trim()));
+      if (messages.length <= stickerHead) stickerHead = 0;
+    }
+    if (replyMessageId != null && messages.length > stickerHead) {
+      messages[stickerHead] = [{ type: 'reply', data: { id: String(replyMessageId) } }, ...messages[stickerHead]];
+    }
+    const payloads: OneBotSegment[][] = [];
+    for (const segs of messages) {
+      const valid = segs.filter((s) => !(s.type === 'text' && !((s.data as { text?: string }).text ?? '').trim()));
+      if (valid.length) payloads.push(valid);
+    }
+    // 全被过滤空（正文只有标记、又没拿到图）：诚实报失败，别回「已发送 0/0 段」。
+    if (!payloads.length) {
+      this.log.warn('发送内容为空，本条未发送', { address, hasPoolFile: !!poolSticker.file });
+      return QQWorld.SEND_FAILED + '这条消息没有可发送的内容（正文为空，且没有配到图片），什么都没有发出去。';
     }
     let ok = 0;
     let total = 0;
     let limited = false;
     let failedImages = 0;
     const ids: string[] = [];
-    for (const segs of messages) {
-      const valid = segs.filter((s) => !(s.type === 'text' && !((s.data as { text?: string }).text ?? '').trim()));
-      if (!valid.length) continue;
+    for (let i = 0; i < payloads.length; i++) {
+      const valid = payloads[i];
       if (this.checkGroupSpeak(address)) {
         limited = true;
         break;
@@ -2475,7 +2771,11 @@ export class QQWorld implements World {
           segs: valid.map((s) => ({ t: s.type, id: (s.data as { id?: unknown })?.id, qq: (s.data as { qq?: unknown })?.qq })),
         });
       }
-      if (this.config.sendIntervalMs > 0) await sleep(this.config.sendIntervalMs);
+      // 条间等待：固定间隔，或按本条字数线性增长；最后一条发完不再等。
+      if (i < payloads.length - 1) {
+        const wait = this.sendWaitFor(valid);
+        if (wait > 0) await sleep(wait);
+      }
     }
     if (ok > 0) {
       this.recordAntiLoop(address);
@@ -2492,6 +2792,16 @@ export class QQWorld implements World {
       return QQWorld.SEND_FAILED + `已向 ${this.convLabel(address)} 发送 ${ok}/${total} 段（有 ${total - ok} 段未获协议端确认${failedImages ? `，其中 ${failedImages} 段是图片` : ''}，详见发送失败日志）。${tail}`;
     }
     return `已向 ${this.convLabel(address)} 发送 ${ok}/${total} 段。${tail}`;
+  }
+
+  /** 本条消息发完后应等待多久（ms）：固定间隔，或按本条字数线性增长（模拟真人节奏）。 */
+  private sendWaitFor(segs: OneBotSegment[]): number {
+    const c = this.config;
+    if (!c.sendIntervalByChars) return c.sendIntervalMs > 0 ? c.sendIntervalMs : 0;
+    const text = segs
+      .map((s) => (s.type === 'text' ? ((s.data as { text?: string }).text ?? '') : ''))
+      .join('');
+    return sendIntervalForChars(countChars(text), c.sendIntervalCharsMin, c.sendIntervalCharsMax, c.sendIntervalMsMin, c.sendIntervalMsMax);
   }
 
   /** 探测某 host:port 是否已被监听（本地 ASR 侧车/音频桥可能已在运行）。 */
@@ -3725,6 +4035,60 @@ export class QQWorld implements World {
       },
     };
 
+    const stickerPoolShrink: ToolDef = {
+      name: 'qq_sticker_pool_shrink',
+      tags: ['speak'],
+      barrierAfter: true,
+      description:
+        '把「表情池目录」里所有超过尺寸上限的图片**一次性**原地压缩，之后发送时就不必再压。\n' +
+        '【用途】表情池里的图动辄几百到上千像素，发出去又慢又费流量；用户问「压一下表情包 / 图片太大」时调本工具跑一次。\n' +
+        '【说明】压缩是原地覆盖（文件名、分类不变，表情池引用不会失效），GIF 会保留动画；已经达标或压不动的文件原样保留。' +
+        'dryRun=true 只统计不落盘，适合先看会动多少张。\n' +
+        '如果用户想要「以后自动压」，让他打开设置里的「启动时压缩表情池」（worlds.qqbot.stickerPoolShrinkOnStart）。\n' +
+        '注意：本工具只处理表情池目录，不影响 QQ 自动收藏的表情包。',
+      parameters: {
+        type: 'object',
+        properties: {
+          dryRun: { type: 'boolean', description: '只统计、不改文件，默认 false。' },
+          maxSide: { type: 'number', description: '可选，临时指定最长边像素（0–4096）；留空用设置里的「表情图片最长边(px)」。' },
+        },
+        required: [],
+      },
+      handler: async (args) => {
+        const dirRaw = String(this.config.stickerPoolDir ?? '').trim();
+        if (!dirRaw) return '还没配置「表情池目录」（worlds.qqbot.stickerPoolDir），先让用户在设置里填一个本地文件夹。';
+        const dir = resolveConfiguredDir(dirRaw, this.dataDir || this.packageDir);
+        if (!existsSync(dir)) return `表情池目录不存在：${dir}`;
+        const maxSide =
+          typeof args.maxSide === 'number' && Number.isFinite(args.maxSide)
+            ? Math.max(0, Math.min(4096, Math.trunc(args.maxSide)))
+            : this.config.stickerPoolMaxSide;
+        if (!(maxSide > 0)) return '当前「表情图片最长边」是 0（不压缩），要压缩请先在设置里改成正数，或调用时传 maxSide。';
+        const dryRun = args.dryRun === true;
+        const r = await shrinkFolder(dir, {
+          maxSide,
+          dryRun,
+          ffmpegCandidates: buildFfmpegCandidates(this.config.asr.ffmpegPath, this.packageDir),
+          log: this.log,
+        });
+        const saved = Math.max(0, r.bytesBefore - r.bytesAfter);
+        const mb = (n: number) => `${(n / 1024 / 1024).toFixed(2)} MB`;
+        if (r.scanned === 0) return `表情池目录里没找到图片：${dir}`;
+        if (dryRun) {
+          return (
+            `【预览】表情池共 ${r.scanned} 张，其中 ${r.wouldShrink.length} 张超过 ${maxSide}px（未改动任何文件）。\n` +
+            (r.wouldShrink.length ? `例如：\n${r.wouldShrink.slice(0, 10).map((f) => `- ${f}`).join('\n')}` : '当前尺寸都达标。')
+          );
+        }
+        if (r.failed > 0 && r.shrunk === 0) {
+          return `压缩失败：${r.failed} 张都没成功（多半是找不到可用的 ffmpeg，可在设置里指定 ffmpeg 路径）。`;
+        }
+        return (
+          `表情池压缩完成：共 ${r.scanned} 张，压缩 ${r.shrunk} 张、本来达标 ${r.skipped} 张、失败 ${r.failed} 张；` +
+          `体积 ${mb(r.bytesBefore)} → ${mb(r.bytesAfter)}（省 ${mb(saved)}）。最长边统一到 ${maxSide}px 以内。`
+        );
+      },
+    };
     const stickerTag: ToolDef = {
       name: 'qq_sticker_tag',
       tags: ['write', 'read'],
@@ -3765,7 +4129,7 @@ export class QQWorld implements World {
      * 组装所有工具。
      */
 
-    const tools: ToolDef[] = [forwardById, send, confirm, viewImage, imageTool, fileTool, stickerTool, stickerStats, stickerToFavorites, stickerTag, proactiveTool, qzoneTool, poke, reminderTool, adminTool, ...makeHistoryTools({
+    const tools: ToolDef[] = [forwardById, send, confirm, viewImage, imageTool, fileTool, stickerTool, stickerStats, stickerToFavorites, stickerPoolShrink, stickerTag, proactiveTool, qzoneTool, poke, reminderTool, adminTool, ...makeHistoryTools({
       getHost: () => this.host,
       sourceId: SOURCE,
       timezone: this.config.timezone,
@@ -3805,6 +4169,7 @@ export class QQWorld implements World {
     ];
     // 按模块拆分的控制台面板：每个模块一组完整可编辑配置（通用配置表单 + 运行时状态）。
     const modulePanels: Array<{ id: string; title: string; description: string; group: string; prefix: string; topOnly: boolean; status?: string; extra?: string }> = [
+      { id: 'patch', title: '接收与发送策略', description: '批量投递、临时接管、防抖、长文本发送与随机表情池。', group: 'world:qqbot', prefix: '@patch', topOnly: false },
       { id: 'general', title: '连接与监听', description: 'OneBot 连接参数与监听名单；连接类改动需重启生效。', group: 'world:qqbot', prefix: '', topOnly: true },
       { id: 'vision', title: '视觉', description: '图片与视频理解：主模型看图优先，视频按间隔抽帧拼图；主模型不支持图片时可回退到辅助 VLM。', group: 'world:qqbot', prefix: 'worlds.qqbot.vision.', topOnly: false },
       { id: 'sticker', title: '表情包', description: '自动收藏表情包：下载消息里的图片并标注情感/用处。', group: 'world:qqbot', prefix: 'worlds.qqbot.sticker.', topOnly: false },
@@ -3869,6 +4234,7 @@ export class QQWorld implements World {
             { name: 'qq.now', description: '当前时间（时区见配置），用于回答"现在几点/星期几/几号"等问题。' },
             { name: 'qq.festival', description: '今天是什么日子：公历/农历节日、二十四节气（按配置时区推算），用于让主动说话自然呼应今天；可能为空（平日无节日）。', multiline: true },
             { name: 'qq.voice', description: '语音能力说明：对方明确要求语音时回复会被转成语音消息，且那正是你自己说的，别误认成对方发的、也别以为没发出去。', multiline: true },
+            { name: 'qq.stickerPool', description: '表情池说明：可用分类与 [表情] 标记语法、当前附加概率、是否强制每条回复带标记（未配置时提示如何配置）。', multiline: true },
             { name: 'qq.qzone', description: 'QQ 空间动态能力说明（是否开启、可用工具）。', multiline: true },
             { name: 'qq.groupSpeak', description: '群聊发言限速说明（是否开启、窗口与上限）。' },
             { name: 'qq.antiLoop', description: '话题防死循环规则说明（连续发言上限、静默收尾、何时该停）。' },
@@ -4005,7 +4371,7 @@ export class QQWorld implements World {
     const out: Array<{ key: string; type: string; title: string; description?: string; enum?: string[]; minimum?: number; maximum?: number; xHot: boolean }> = [];
     const values: Record<string, unknown> = {};
     for (const [key, def] of Object.entries(props) as Array<[string, any]>) {
-      if (keyPrefix && !key.startsWith(keyPrefix)) continue;
+      if (keyPrefix === '@patch' ? !QQ_PATCH_KEYS.some(k => key === `worlds.qqbot.${k}`) : keyPrefix && !key.startsWith(keyPrefix)) continue;
       if (topOnly) {
         const depth = key.replace(/^worlds\.qqbot\./, '').split('.').length;
         if (depth !== 1) continue;
@@ -4103,6 +4469,21 @@ export class QQWorld implements World {
     const voiceLine = voice?.enabled && voice?.tts
       ? '语音能力已开启：由你这个主模型结合当前上下文决定是否发语音。对方明确要求语音（如「发条语音」「念一段」）或语境明显需要语音时，调用 qq_send 并设置 voice=true；普通回复省略 voice 或设为 false。语音里说的就是你写的那些话。你发出的语音就是你自己说的，务必记住那是你发的——不要把它误认成对方发来的消息，也不要因此以为自己没发出去。'
       : '语音能力未开启（开启后对方要求语音时你会以语音消息回复）。';
+    const pool = this.getStickerPool();
+    const poolAttachLine = this.config.stickerPoolSeparate
+      ? '标记本身永远不发出，命中概率时会替换成一张图片，先单独发一条图片消息、再发你的文字，一条回复最多 1 张。'
+      : '标记本身永远不发出，命中概率时会替换成一张图片、并和那句话放在同一个气泡里一起发出，一条回复最多 1 张。';
+    // 「可以单发表情」：只有在池里真的有图、且开关打开时才写进提示词，否则模型会试了发不出去。
+    const poolSoloLine = this.config.stickerPoolSoloEnabled && pool && pool.total > 0
+      ? '也可以**只发表情、不说话**：整条正文只写一个 [表情:分类]（例如只有「[表情:happy]」五个字，别带任何别的字和标点），这时会跳过附加概率、必定只发那一张表情图片，用来在不想说话时甩个表情包回应。'
+      : '';
+    const poolLine = pool && pool.total > 0
+      ? `表情池已开启（目录 ${pool.directory}）：${pool.summaryText()}。用法：在 qq_send 正文的任意一句话里写一个 [表情:分类名]（如 [表情:happy]、[表情:开心]，中英文/近义词都认；分类不确定时写 [表情] 表示全池随机）。${poolAttachLine}${poolSoloLine}写标记的位置：放在一句话的末尾或两句话之间，标记两侧要有正常标点或空格（如「好呀，[表情:happy] 这就来」「我先睡了。[表情:sleep] 明天见」），不要把两句不同意思的话直接顶在标记左右写成「好耶[表情]那我们出发吧」——标记会被替换成图片或删掉，剩下的话就连在一起了。当前「表情池附加概率」为 ${this.config.stickerPoolChance}%：命中才附图，没命中就把标记删掉、只发文字，你的文字内容一个字都不会丢。${this.config.stickerPoolForceTag
+        ? '【强制】你每次回复都必须带且只带一个 [表情:分类] 标记——挑最贴合当时语气的分类，写在某句话的末尾、或两句话之间（例如「好呀，[表情:happy] 这就来」）。不写标记会被视为回答不完整；但不要为了配图而改变文字本身的意思。'
+        : '不必每条都写标记，只在确实想配一张表情包时写。'}`
+      : pool
+        ? `表情池目录已设置（${pool.directory}）但里面还没有图片。该目录的分类子目录已自动就绪（happy/sad/angry/surprised/confused/shy/like/sigh/sleep/fool/baka/cpu/meow/see/reply/morning/givemoney/color，见目录里的《如何添加表情.md》），往里放图即可用。配好后在回复里写 [表情] / [表情:分类] 随机配图。`
+        : '表情池未配置（控制台「表情池目录」填一个本地文件夹，一级子目录名=分类）；填了空目录会自动建好默认分类子目录。配好后可以在回复里用 [表情] / [表情:分类] 随机配图。';
     return {
       'qq.self': self,
       'qq.activeGroups': groupLines,
@@ -4110,8 +4491,10 @@ export class QQWorld implements World {
       'qq.unread': this.unreadSummary(),
       'qq.receiveMode': this.config.receiveMode === 'active'
         ? '主动查收：QQ 日常内容只进未读箱，不自动唤醒。用 qq_inbox 的 peek 看积压，read 选会话及条数，读得越多越占上下文。是否查看和回复由你决定；不要反复查空箱。可用 plan_check 预约一次计数提醒，默认无定时查收。'
-        : this.config.receiveMode === 'hybrid'
-          ? '混合模式：私聊、@自己、戳自己实时投递，普通群消息和空间评论用 qq_inbox(peek/read) 主动查收。'
+        : this.config.receiveMode === 'batch'
+          ? `批量模式：普通群消息满 ${this.config.batchMaxMessages} 条或最老消息等满 ${this.config.batchWindowMinutes} 分钟后合并到达。@、关键词、启用的引用唤醒、沉默唤醒及临时接管消息可提前到达；防抖按发送者合并。根据内容决定是否接话，不必逐条回复。`
+          : this.config.receiveMode === 'hybrid'
+          ? '混合模式：私聊、@自己、唤醒关键词、启用的引用唤醒、临时接管和戳自己实时投递，普通群消息和空间评论用 qq_inbox(peek/read) 主动查收。'
           : '被动投递：监听消息沿用自动投递。过去暂存的未读仍可用 qq_inbox(peek/read) 选择查看。',
       'qq.now': `当前时间：${nowStr}（时区 ${this.config.timezone}）。若用户问「现在几点」「今天星期几」「几号了」等，据此回答，不要乱编。`,
       'qq.festival': festivalLine,
@@ -4120,6 +4503,7 @@ export class QQWorld implements World {
       'qq.antiLoop': antiLoopLine,
       'qq.routine': this.routineSegmentText(),
       'qq.voice': voiceLine,
+      'qq.stickerPool': poolLine,
     };
   }
 

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -12,7 +12,8 @@ import sharp from 'sharp';
 const releaseRoot = process.env.QQ_FINAL_TEST_PACKAGE;
 const releaseMain = releaseRoot ? JSON.parse(readFileSync(join(releaseRoot, 'package.json'), 'utf8')).main : null;
 const releaseDefinition = releaseRoot
-  ? (await import(pathToFileURL(join(releaseRoot, releaseMain)).href)).definition : null;
+  ? (await import(pathToFileURL(join(releaseRoot, releaseMain)).href)).default : null;
+if (releaseRoot) assert.equal(typeof releaseDefinition?.create, 'function', '发布包必须导出可实例化的默认定义，不能回退到源码测试');
 
 function fixture(t: TestContext, mode = 'active', patch = {}, packageDir = '') {
   const dir = mkdtempSync(join(tmpdir(), 'qq-inbox-world-'));
@@ -47,6 +48,93 @@ function message(id = 1, patch = {}) {
     message: [{ type: 'text', data: { text: `外部正文-${id}` } }], ...patch };
 }
 const textOf = (result: any) => typeof result === 'string' ? result : result.text;
+
+test('批量接收逐条处理图片/文件/视频/转发，只投递一次且保留全部资料', async t => {
+  const f=fixture(t,'batch',{batchMaxMessages:5,idleWakeMinutes:0});
+  f.world.fetchBytes=async()=>await sharp({create:{width:2,height:2,channels:3,background:'red'}}).png().toBuffer();
+  f.world.saveIncomingFile=async()=>({file:'hash.txt',size:12,label:'',tag:'',usage:''});
+  f.config.vision.videoEnabled=true;
+  f.world.videos={saveAndExtractTimeline:async()=>({file:'movie.mp4',segments:[{index:0,startSec:0,endSec:8,frameBytes:new Uint8Array([1]),audioBytes:null}]})};
+  await f.deliver(message(1));
+  await f.deliver(message(2,{message:[{type:'image',data:{url:'https://example.com/image.png'}}]}));
+  await f.deliver(message(3,{message:[{type:'file',data:{file:'data'}}]}));
+  await f.deliver(message(4,{message:[{type:'video',data:{url:'https://example.com/movie.mp4'}}]}));
+  await f.deliver(message(5,{message:[{type:'forward',data:{id:'fwd'}}]}));
+  assert.equal(f.wakes().length,1);assert.equal(f.events[0].blobs.length,2);
+  assert.deepEqual(f.events[0].meta.fileFiles,['hash.txt']);assert.deepEqual(f.events[0].meta.videoFiles,['movie.mp4']);
+  assert.match(f.events[0].text,/转发正文/);assert.equal(f.world.inbox.summary().total,0);
+});
+test('防抖后续图片与文件不会丢失；合并投递失败时整批未读保留',async t=>{
+  const f=fixture(t,'batch',{wakeDebounceSeconds:3,wakeDebounceMaxMessages:3,idleWakeMinutes:0});
+  f.world.fetchBytes=async()=>await sharp({create:{width:2,height:2,channels:3,background:'red'}}).png().toBuffer();
+  f.world.saveIncomingFile=async()=>({file:'saved.txt',size:1});
+  await f.deliver(message(1,{message:[{type:'at',data:{qq:'10001'}},{type:'text',data:{text:'看这个'}}]}));
+  await f.deliver(message(2,{message:[{type:'image',data:{url:'https://example.com/a.png'}}]}));
+  f.fail(true);await f.deliver(message(3,{message:[{type:'file',data:{file:'x'}}]}));
+  assert.equal(f.events.length,0);assert.equal(f.world.inbox.summary().total,3);
+  f.fail(false);f.world.groupReceiver.retryAt.clear();await f.world.groupReceiver.flushReady();
+  assert.equal(f.events.length,1);assert.equal(f.events[0].blobs.length,1);assert.deepEqual(f.events[0].meta.fileFiles,['saved.txt']);
+  assert.equal(f.world.inbox.summary().total,0);
+});
+test('下载中取消监听、暂停、切换账号或接收模式都在实际投递前再次检查',async t=>{
+  for (const change of ['unlisten','pause','account','active','stop']) {
+    const f=fixture(t,'batch',{batchMaxMessages:1});
+    f.world.fetchBytes=async()=>{
+      if(change==='unlisten')f.config.groups=[];
+      if(change==='pause')f.world.host.isPaused=()=>true;
+      if(change==='account')f.world.identity.selfId=99999;
+      if(change==='active')f.config.receiveMode='active';
+      if(change==='stop')void f.world.stop();
+      return await sharp({create:{width:1,height:1,channels:3,background:'red'}}).png().toBuffer();
+    };
+    await f.deliver(message(1,{message:[{type:'image',data:{url:'https://example.com/image.png'}}]}));
+    assert.equal(f.events.length,0,change);
+  }
+});
+test('正文 @ 昵称解析、同名降级和成员接口失败均不阻断正常发送',async t=>{
+  const f=fixture(t,'hybrid',{sendIntervalMs:0});const sent:any[]=[];
+  f.world.driver.getGroupMemberList=async()=>[{user_id:34567,nickname:'小明'},{user_id:45678,nickname:'重名'},{user_id:56789,nickname:'重名'}];
+  f.world.driver.callApi=async(_api:string,p:any)=>{sent.push(p);return{message_id:sent.length};};
+  await f.world.sendTo('group:12345','@小明，请看这里。');
+  assert.equal(sent[0].message[0].data.qq,34567);
+  await f.world.sendTo('group:12345','@重名 请看这里。');assert.ok(sent.at(-1).message.every((s:any)=>s.type!=='at'));
+  f.world.memberIndex.clear();f.world.driver.getGroupMemberList=async()=>{throw new Error('offline');};
+  const reply=await f.world.sendTo('group:12345','@未知用户 内容仍然发送。');assert.match(reply,/1\/1/);
+});
+test('表情池单发走远端 base64，零概率不影响单发；关闭单发/空池不假报成功',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'qq-pool-send-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  mkdirSync(join(dir,'happy'));writeFileSync(join(dir,'happy','a.png'),await sharp({create:{width:2,height:2,channels:3,background:'red'}}).png().toBuffer());
+  const f=fixture(t,'hybrid',{stickerPoolDir:dir,stickerPoolChance:0,stickerPoolMaxSide:0,imageTransport:'base64',sendIntervalMs:0});
+  const calls:any[]=[];f.world.driver.callApi=async(_api:string,p:any)=>{calls.push(p);return{message_id:calls.length};};
+  await f.world.sendTo('group:12345','[表情:happy]');await f.world.sendTo('group:12345','[表情:happy]');
+  assert.equal(calls.length,2);assert.equal(calls[0].message.length,1);assert.match(calls[0].message[0].data.file,/^base64:\/\//);
+  f.config.stickerPoolSoloEnabled=false;assert.match(await f.world.sendTo('group:12345','[表情]'),/没有可发送|未发送|什么都没/);assert.equal(calls.length,2);
+  f.config.stickerPoolDir='';f.config.stickerPoolSoloEnabled=true;assert.match(await f.world.sendTo('group:12345','[表情]'),/什么都没发/);
+});
+test('长文本合并转发保留引用和尾部 @，不支持时回退且正文不丢失',async t=>{
+  const f=fixture(t,'hybrid',{splitForwardChars:1,atPosition:'tail',sendIntervalMs:0});const calls:any[]=[];
+  f.world.driver.callApi=async(api:string,p:any)=>{calls.push({api,p});if(api==='send_forward_msg')throw new Error('unsupported');return{message_id:calls.length};};
+  await f.world.sendTo('group:12345','第一句。第二句。',123,[34567]);
+  assert.equal(calls[0].api,'send_forward_msg');assert.equal(calls[0].p.messages[0].data.content[0].type,'reply');
+  const messages=calls.slice(1).flatMap(x=>x.p.message);assert.equal(messages[0].type,'reply');assert.equal(messages.at(-1).type,'at');
+  assert.equal(messages.filter(x=>x.type==='text').map(x=>x.data.text).join(''),'第一句。第二句。');
+});
+test('新面板字段可编辑，唤醒提示与接收模式一致',async t=>{
+  const f=fixture(t,'batch');const panel=await f.world.invoke('patch','config',['world:qqbot','@patch',false]);
+  assert.ok(panel.properties.some((p:any)=>p.key==='worlds.qqbot.batchMaxMessages'));
+  assert.ok(panel.properties.some((p:any)=>p.key==='worlds.qqbot.triggerKeywords'));
+  assert.ok(!panel.properties.some((p:any)=>p.key==='worlds.qqbot.wsUrl'));
+  assert.match(f.world.envPromptVars()['qq.receiveMode'],/批量模式/);
+});
+
+test('新鲜群断档消息接入批量队列，陈旧补档仍只入普通未读箱',async t=>{
+  const f=fixture(t,'batch',{batchMaxMessages:2,idleWakeMinutes:0});
+  await f.deliver(message(1));await f.world.deliverRecovered('group:12345',message(2),false);
+  assert.equal(f.events.length,1);assert.equal(f.events[0].meta.batchCount,2);
+  await f.world.deliverRecovered('group:12345',message(3),true);
+  assert.equal(f.events.length,1);assert.equal(f.world.inbox.summary().total,1);
+  assert.equal(f.world.inbox.pending('group:12345').length,0);
+});
 
 test('100 条消息、私聊、@和通知均不唤醒；peek 不泄露正文；默认一次只读5条', async (t) => {
   const f = fixture(t);

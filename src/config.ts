@@ -63,8 +63,27 @@ export interface QQWorldConfig {
   privates: string | number[];
   /** 私聊聚合窗口（ms），fat-fish PRIVATE_AGGREGATION_WINDOW。 */
   privateAggregationWindow: number;
-  /** passive 保持自动投递；active 完全主动查收；hybrid 仅私聊/@自己/戳自己实时投递。 */
-  receiveMode: 'passive' | 'active' | 'hybrid';
+  /** passive 保持自动投递；active 完全主动查收；hybrid 仅私聊/@自己/戳自己实时投递；batch 与 hybrid 分流相同，普通群消息按满 20 条或满 10 分钟合并投递。 */
+  receiveMode: 'passive' | 'active' | 'hybrid' | 'batch';
+  /** 群聊唤醒词：群消息正文命中任一词时等同被 @——实时投递并触发回复，不参与批量合批。
+   * 多个词用逗号/顿号/分号/空格分隔；匹配不区分大小写；空=关闭。只在 hybrid/batch 模式下生效。 */
+  wakeWords: string;
+  /** 批量模式合并阈值（条）：同一群缓冲满这么多条就立即合并投递一次。1–200，默认 20。 */
+  batchMaxMessages: number;
+  /** 批量模式老化阈值（分钟）：最老一条等满这么多分钟也合并投递一次。1–720，默认 10。 */
+  batchWindowMinutes: number;
+  /** 临时接管时长（分钟）：唤醒词/沉默唤醒后，整个群进入临时模式，所有消息直接投递，静默超过这么多分钟自动解除。0=关闭，1–720，默认 0。 */
+  followWindowMinutes: number;
+  /** 唤醒附带上下文条数：命中唤醒词时把该群最近这么多条消息附在事件里，0=不附带。建议与「批量·满几条投递」一致，默认 20。 */
+  wakeContextMessages: number;
+  /** 唤醒记录文件（JSONL）：谁在哪个群用什么词唤醒、追踪期间谁的消息被实时投递、何时解除。相对路径基于扩展数据目录；留空=不记录。 */
+  wakeLogFile: string;
+  /** 沉默唤醒（分钟）：batch 模式下某群静默超过这么多分钟后，第一条普通消息直接单独唤醒一次。0=关闭，1–1440，默认 30。 */
+  idleWakeMinutes: number;
+  /** 防抖窗口（秒）：每条待投递消息按发送者各自计时，等这么多秒看他还说不说下一句，然后合并投递。0=关闭，1–30，默认 3。 */
+  wakeDebounceSeconds: number;
+  /** 防抖封顶条数：同一个人的缓冲里攒满这么多条就立即合并投递（不等窗口到期）。1–50，默认 6。 */
+  wakeDebounceMaxMessages: number;
   triggerKeywords: string[];
   replyWake: boolean;
   historyBackfillLimit: number;
@@ -88,6 +107,17 @@ export interface QQWorldConfig {
   imageDir: string;
   /** 普通文件资料库目录（相对部署数据目录或绝对路径），与 emojiDir/imageDir 分开。 */
   fileDir: string;
+  /** 表情池目录（任意本地路径，绝对或相对部署数据目录）：一级子目录名=分类，供 `[表情]`/`[表情:分类]` 随机附加。空=关闭。 */
+  stickerPoolDir: string;
+  /** 表情池附加概率（0–100）：正文写了 `[表情…]` 标记后，按此概率决定这条回复是否真的附图。 */
+  stickerPoolChance: number;
+  /** 是否在提示词里强制要求每条回复都带一个 `[表情:分类]` 标记（真正是否附图仍由 stickerPoolChance 决定）。 */
+  stickerPoolForceTag: boolean;
+  /**
+   * 允许「单发表情」：整条正文只写一个 `[表情:分类]`，不写文字，只发一张图，
+   * 且**跳过附加概率、必定给图**（否则只写标记时会因概率未中而什么都不发）。
+   */
+  stickerPoolSoloEnabled: boolean;
   /** 图片发送传输方式：auto=按协议端地址判断，path=本地路径，base64=内联传输。 */
   imageTransport: 'auto' | 'path' | 'base64';
   /** 是否把图片作为附件交给模型（需要模型支持图像）。 */
@@ -97,8 +127,30 @@ export interface QQWorldConfig {
   atPosition: 'head' | 'tail';
   /** 每条消息最多容纳句数（fat-fish SENTENCES_PER_MESSAGE）。 */
   sentencesPerMessage: number;
+  /** 短句合并：一句字数低于该值时不单独成条，并入相邻一条（0=关闭）。 */
+  splitMinSentenceChars: number;
+  /** 整段字数达到该值时放弃拆句、整段作为一条发送（0=关闭）。 */
+  splitNoSplitChars: number;
+  /** 整段字数达到该值时改用「合并转发」一张卡片发送（0=关闭）。 */
+  splitForwardChars: number;
+  /** 表情池附图时先单独发一条图片消息、再发文字（不开则把图片塞进标记所在那条气泡）。 */
+  stickerPoolSeparate: boolean;
+  /** 表情池图片最长边（px）：超过就先等比压到该尺寸内再发，0=不压缩。 */
+  stickerPoolMaxSide: number;
+  /** 启动时把表情池里超尺寸的图片整体压一次（等价于手动点「压缩」按钮）。 */
+  stickerPoolShrinkOnStart: boolean;
   /** 逐条发送之间的间隔毫秒（fat-fish SEND_INTERVAL_SECONDS），0 表示不限速。 */
   sendIntervalMs: number;
+  /** 是否按本条消息的字数延长发送间隔（模拟「越长越久」的打字节奏）。 */
+  sendIntervalByChars: boolean;
+  /** 按字数延长时：字数不超过该值，间隔取 sendIntervalMsMin（默认 20）。 */
+  sendIntervalCharsMin: number;
+  /** 按字数延长时：字数达到该值，间隔取 sendIntervalMsMax（默认 200）。 */
+  sendIntervalCharsMax: number;
+  /** 按字数延长时：最短间隔毫秒（默认 3000）。 */
+  sendIntervalMsMin: number;
+  /** 按字数延长时：最长间隔毫秒（默认 10000）。 */
+  sendIntervalMsMax: number;
   /** 被动视觉：自动用 VLM 描述图片（off 则不调用外部 API，仅留占位）。 */
   vision: {
     enabled: boolean;
@@ -314,6 +366,15 @@ export const QQ_DEFAULTS: QQWorldConfig = {
     groupStaleMinutes: 30,
     maxMessages: 120,
   },
+  wakeWords: '',
+  batchMaxMessages: 20,
+  batchWindowMinutes: 10,
+  followWindowMinutes: 0,
+  wakeContextMessages: 20,
+  wakeLogFile: '',
+  idleWakeMinutes: 30,
+  wakeDebounceSeconds: 0,
+  wakeDebounceMaxMessages: 6,
   maxSequenceGap: 8000,
   replyMaxGapSec: 600,
   maxMessageBytes: 1500,
@@ -322,12 +383,27 @@ export const QQ_DEFAULTS: QQWorldConfig = {
   emojiDir: 'emoji',
   imageDir: 'images',
   fileDir: 'files',
+  stickerPoolDir: '',
+  stickerPoolChance: 35,
+  stickerPoolForceTag: false,
+  stickerPoolSoloEnabled: true,
   imageTransport: 'auto',
   deliverImageAttachments: true,
   splitReplyBySentence: true,
   atPosition: 'head',
   sentencesPerMessage: 1,
+  splitMinSentenceChars: 0,
+  splitNoSplitChars: 0,
+  splitForwardChars: 0,
+  stickerPoolSeparate: true,
+  stickerPoolMaxSide: 250,
+  stickerPoolShrinkOnStart: false,
   sendIntervalMs: 600,
+  sendIntervalByChars: false,
+  sendIntervalCharsMin: 20,
+  sendIntervalCharsMax: 200,
+  sendIntervalMsMin: 3000,
+  sendIntervalMsMax: 10000,
   vision: {
     enabled: false,
     // 开启辅助视觉后这三项必填：密钥只写名字，值放密钥库（部署 .env），由框架 secret() 读。
@@ -495,8 +571,40 @@ export const QQ_CONFIG_GROUP: ConfigGroup = {
       'worlds.qqbot.groups': { type: 'string', title: '监听群', 'x-hot': true, description: '监听的群号，用空格或逗号分隔；空=不监听任何群（白名单模式，与私聊一致）。改完即时生效，不用重启。' },
       'worlds.qqbot.privates': { type: 'string', title: '监听私聊', 'x-hot': true, description: '监听的私聊对方 QQ 号，用空格或逗号分隔。改完即时生效，不用重启。' },
       'worlds.qqbot.receiveMode': {
-        type: 'string', title: '消息接收模式', enum: ['hybrid', 'active', 'passive'], 'x-hot': false,
-        description: 'hybrid=混合（默认），私聊/@自己/戳自己实时投递，其余主动查收；active=主动查收，私聊、群聊、@、戳一戳和空间评论只存未读箱，不逐条唤醒；passive=被动投递，沿用原自动投递行为。主动模式同时暂停随机主动闲聊和空间自动发帖/回复；明确设置的闹钟仍生效。未读箱没有默认定时唤醒，可由 bot 通过 qq_inbox 预约一次查收提醒。改完重启扩展。',
+        type: 'string', title: '消息接收模式', enum: ['hybrid', 'batch', 'active', 'passive'], 'x-hot': false,
+        description: 'hybrid=混合（默认），私聊/@自己/戳自己实时投递，其余主动查收；batch=批量投递，分流规则同 hybrid，普通群消息先存未读箱，攒够「批量·满几条投递」或最老一条等满「批量·最长等几分钟」（默认 20 条 / 10 分钟）后合并成一次投递（@自己/私聊/戳自己/唤醒词仍实时；未读箱里已手动读过的不会重复投递；缓冲随未读箱保存，重启后继续计时）；active=主动查收，私聊、群聊、@、戳一戳和空间评论只存未读箱，不逐条唤醒；passive=被动投递，沿用原自动投递行为。主动模式同时暂停随机主动闲聊和空间自动发帖/回复；明确设置的闹钟仍生效。未读箱没有默认定时唤醒，可由 bot 通过 qq_inbox 预约一次查收提醒。改完重启扩展。',
+      },
+      'worlds.qqbot.batchMaxMessages': {
+        type: 'integer', title: '批量·满几条投递', minimum: 1, maximum: 200, 'x-hot': true,
+        description: 'batch 模式专用：同一个群的消息缓冲满这么多条就立即合并投递一次。默认 20；调小=更实时但更费 token，调大=更省但更慢。改完即时生效。',
+      },
+      'worlds.qqbot.batchWindowMinutes': {
+        type: 'integer', title: '批量·最长等几分钟', minimum: 1, maximum: 720, 'x-hot': true,
+        description: 'batch 模式专用：同一个群最老一条消息等满这么多分钟，无论攒没攒够条数都合并投递一次（定时检查精度约 30 秒）。默认 10；调小=群聊冷清时也能及时送达，调大=更省。改完即时生效。',
+      },
+      'worlds.qqbot.followWindowMinutes': {
+        type: 'integer', title: '唤醒/沉默唤醒后临时接管·几分钟', minimum: 0, maximum: 720, 'x-hot': true,
+        description: '被唤醒词叫醒、或被「沉默唤醒」叫醒之后，整个群进入临时模式：该群所有消息（不分发送者、不需 @）都直接实时投递，不进批量缓冲；只要群里还有人说话就顺延窗口，连续这么多分钟没人说话自动解除，恢复普通批量/查收。注意是「会话级」接管，不是只跟叫醒你的那个人。0=关闭临时接管（叫醒后只投一条就回批量）。默认 0（关闭）。改完即时生效，接管状态只在内存、重启清零。',
+      },
+      'worlds.qqbot.wakeContextMessages': {
+        type: 'integer', title: '唤醒附带上下文条数', minimum: 0, maximum: 200, 'x-hot': true,
+        description: '命中唤醒词时，把该群在叫醒你之前批量缓冲中最近的这么多条未读消息一并作为上下文附在事件里（只供模型参考，不逐条回复；投递成功后才从未读箱移除）。0=不附带。建议与「批量·满几条投递」设成同一个数，这样被叫醒时看到的上下文量和一次批量投递一致。默认 20。改完即时生效。',
+      },
+      'worlds.qqbot.wakeLogFile': {
+        type: 'string', title: '唤醒记录文件', 'x-hot': true,
+        description: '唤醒与接管记录（JSONL，一行一条，可直接用记事本打开）：记录群号、投递类型和条数，不记录聊天正文或昵称。相对路径基于扩展数据目录（与 qqbot-inbox.json 同目录），也可填绝对路径，如 D:\\logs\\qq-wake.jsonl；留空=不记录。默认留空。改完即时生效。',
+      },
+      'worlds.qqbot.idleWakeMinutes': {
+        type: 'integer', title: '沉默唤醒·几分钟', minimum: 0, maximum: 1440, 'x-hot': true,
+        description: 'batch 模式专用：某个群静默超过这么多分钟后，下一条普通群消息直接单独唤醒一次（不等批量条数/定时），并附最近若干条上下文，用来「重新接上话头」；这次唤醒同样会把该群拉进临时接管模式。0=关闭。默认 30。改完即时生效；活动时间只在内存，重启清零。',
+      },
+      'worlds.qqbot.wakeDebounceSeconds': {
+        type: 'integer', title: '防抖·每人等几秒', minimum: 0, maximum: 30, 'x-hot': true,
+        description: '投递前先等这么多秒，看这个人还说不说第二、三句：说了就并进同一批，不说就把这几句合并成一条事件投出。防抖按发送者各自计时（A 的缓冲和 B 的缓冲互不影响，各投各的），目的是把一个人一口气说的话整合好再投，不会把两个人的话混成一条。0=关闭防抖（来一条投一条，完全实时）。默认 0（关闭）。改完即时生效。',
+      },
+      'worlds.qqbot.wakeDebounceMaxMessages': {
+        type: 'integer', title: '防抖·封顶几条', minimum: 1, maximum: 50, 'x-hot': true,
+        description: '同一个人的防抖缓冲里攒满这么多条就立刻合并投递，不等窗口到期（防止对方一口气刷几十条把投递无限推迟）。与「防抖·每人等几秒」谁先到算谁：超时或封顶都会立即把这一批作为独立事件投出。默认 6。改完即时生效。',
       },
       'worlds.qqbot.gapRecovery.enabled': {
         type: 'boolean', title: '断档补收', 'x-hot': true,
@@ -520,12 +628,27 @@ export const QQ_CONFIG_GROUP: ConfigGroup = {
       'worlds.qqbot.emojiDir': { type: 'string', title: '表情包目录', 'x-hot': false, description: '本地表情包图片目录（相对部署数据目录或绝对路径），供发送 [表情包:文件名] 标记。' },
       'worlds.qqbot.imageDir': { type: 'string', title: '图片库目录', 'x-hot': false, description: '本地图片库目录（相对部署数据目录或绝对路径），与表情包目录分开，供发送 [图片:文件名] 标记。' },
       'worlds.qqbot.fileDir': { type: 'string', title: '文件库目录', 'x-hot': false, description: '收到的普通文件保存目录（相对部署数据目录或绝对路径），与表情包和图片库分开；默认 files。' },
+      'worlds.qqbot.stickerPoolDir': { type: 'string', title: '表情池目录', 'x-hot': false, description: '随机附加表情用的图片池：填任意本地文件夹（绝对路径，如 D:\\YouuWorkspace\\表情包；或相对部署数据目录）。一级子目录名就是分类名（happy/sad/angry/confused…），子目录里的图片归该分类；直接放在池根目录的散图归入「随机」分类。回复正文写 [表情] 从全池随机抽、写 [表情:happy] 或 [表情:开心] 从指定分类抽。目录不存在会自动创建；目录为空时会自动铺好 18 个默认分类子目录（happy/sad/angry/surprised/confused/shy/like/sigh/sleep/fool/baka/cpu/meow/see/reply/morning/givemoney/color）和一份《如何添加表情.md》说明，你把图拖进对应分类即可；目录里已有内容则不会改动任何文件。留空=关闭表情池。' },
+      'worlds.qqbot.stickerPoolChance': { type: 'integer', title: '表情池附加概率(%)', minimum: 0, maximum: 100, 'x-hot': true, description: '正文写了 [表情] / [表情:分类] 标记后，按这个百分比决定这次回复是否真的附一张图：命中才发图，没命中就只发文字（标记本身永远不会发出去）。所以可以让模型经常写标记、但不会每条都刷图。0=永不附图，100=必定附图。默认 35。' },
+      'worlds.qqbot.stickerPoolForceTag': { type: 'boolean', title: '每条回复强制带表情标记', 'x-hot': true, description: '开启后提示词会要求模型在每条 QQ 回复里都带一个 [表情:分类] 标记（写在任意一句话里），真正是否附图仍由上面的「表情池附加概率」筛：命中才发图，没命中标记被删掉、只发文字。关闭则回到「想配图时才写标记」的自由模式。' },
+      'worlds.qqbot.stickerPoolSoloEnabled': { type: 'boolean', title: '允许单发表情（只发一张图）', 'x-hot': true, description: '开启后模型可以整条回复只写一个 [表情:分类]（不带任何文字），这时跳过「表情池附加概率」、必定发一张图，用来只丢一个表情包回应。关掉则单发标记会被当成空正文、什么都不发（只剩文字时概率照常生效）。默认开启。' },
       'worlds.qqbot.imageTransport': { type: 'string', title: '图片发送方式', enum: ['auto', 'path', 'base64'], 'x-hot': false, description: 'auto=本机协议端用路径、远程协议端自动改用 base64；path=始终发送本地路径；base64=始终内联图片。远程 NapCat/SnowLuma 建议用 auto 或 base64。' },
       'worlds.qqbot.splitReplyBySentence': { type: 'boolean', title: '按句拆分发送', 'x-hot': true, description: '开启后回复按句标拆成多条消息（对齐 fat-fish）。' },
       'worlds.qqbot.forwardByMessageId': { type: 'boolean', title: '允许按消息 id 合并转发', 'x-hot': false, description: '开启后可使用 qq_forward_by_id 工具：把本 bot 已接收或已发出的多条消息，用 send_forward_msg 合成「一张合并转发卡片」发出（卡片由本 bot 发出，node 身份只能是 bot 自己；卡片内每条消息用文本标注原始发送者昵称+QQ号并保留原文内容，不伪造任何身份）。需要协议端支持 send_forward_msg 与 get_msg（NapCat/Lagrange/SnowLuma 等 OneBot v11 实现大多支持）。只能转发本 bot 见过的消息（message id 必须在本地记录内），无法转发从未见过的消息。' },
       'worlds.qqbot.sentencesPerMessage': { type: 'integer', title: '每条句数', minimum: 1, maximum: 10, 'x-hot': true },
       'worlds.qqbot.atPosition': { type: 'string', title: '@ 放置位置', enum: ['head', 'tail'], 'x-hot': true, description: 'head默认放在第一条开头；tail放在最后一条文字消息末尾。' },
-      'worlds.qqbot.sendIntervalMs': { type: 'integer', title: '发送间隔(ms)', minimum: 0, maximum: 5000, 'x-hot': true, description: '逐条发送之间的间隔，0 表示不限速。' },
+      'worlds.qqbot.splitMinSentenceChars': { type: 'integer', title: '短句合并·字数内不单独成条', minimum: 0, maximum: 100, 'x-hot': true, description: '一句的「字数」（不计空白和标点）低于该值时，不单独发一条，直接并到相邻那条消息里，避免「太棒了！」「确实。」这种碎气泡。0=关闭。默认 0（关闭）。' },
+      'worlds.qqbot.splitNoSplitChars': { type: 'integer', title: '超长整段·字数达到就不拆', minimum: 0, maximum: 5000, 'x-hot': true, description: '整段回复字数达到该值时放弃按句拆分，整段作为一条消息发出（仍是普通气泡，仍遵守单条字节上限）。0=关闭。默认 0（关闭）。应与下面的「转合并转发」同序：本项小于它。' },
+      'worlds.qqbot.splitForwardChars': { type: 'integer', title: '转合并转发·字数达到就发卡片', minimum: 0, maximum: 20000, 'x-hot': true, description: '整段回复字数达到该值时，改用「合并转发」一张卡片发送（每 sentencesPerMessage 句一个节点）。协议端不支持 send_forward_msg 时自动回退成普通分段发送，不会丢内容。0=关闭。默认 0（关闭）。' },
+      'worlds.qqbot.stickerPoolSeparate': { type: 'boolean', title: '表情单独发一条（先图后文）', 'x-hot': true, description: '开启后表情池命中的图不再塞进正文气泡，而是先单独发一条图片消息、再发文字（拆成多条时也是整张图在前）。关闭则图片和标记所在那句话放同一条消息里。默认开启。' },
+      'worlds.qqbot.stickerPoolMaxSide': { type: 'integer', title: '表情图片最长边(px)', minimum: 0, maximum: 4096, 'x-hot': true, description: '表情池的图超过这个尺寸时，发送前用 ffmpeg 等比压到框内（例如 250 → 最长边 250px），压缩结果缓存在部署数据目录下的 data/sticker-shrink 里复用。0=不压缩，按原图发送。默认 250。' },
+      'worlds.qqbot.stickerPoolShrinkOnStart': { type: 'boolean', title: '启动时压缩表情池', 'x-hot': false, description: '打开后，每次启动会把表情池目录里超过「表情图片最长边」的图**整体原地压一次**（等价于让 COO 调 qq_sticker_pool_shrink）。文件名与分类不变，压过的不会再压。适合一次性整理，整理完建议关掉。默认关。' },
+      'worlds.qqbot.sendIntervalMs': { type: 'integer', title: '发送间隔(ms)', minimum: 0, maximum: 5000, 'x-hot': true, description: '逐条发送之间的固定间隔，0 表示不限速。开启下面的「按字数延长」后，本项被忽略。' },
+      'worlds.qqbot.sendIntervalByChars': { type: 'boolean', title: '按字数延长发送间隔', 'x-hot': true, description: '开启后每条消息发完的等待时间按本条字数线性增长：字数 ≤「间隔起点·字数」时取最短间隔，≥「间隔终点·字数」时取最长间隔，中间按字数插值。模拟真人打字/阅读节奏。默认关闭。' },
+      'worlds.qqbot.sendIntervalCharsMin': { type: 'integer', title: '间隔起点·字数', minimum: 0, maximum: 5000, 'x-hot': true, description: '字数不超过该值时，等待「最短间隔」。默认 20。' },
+      'worlds.qqbot.sendIntervalCharsMax': { type: 'integer', title: '间隔终点·字数', minimum: 1, maximum: 20000, 'x-hot': true, description: '字数达到该值时，等待「最长间隔」；超过也不再增加。默认 200。' },
+      'worlds.qqbot.sendIntervalMsMin': { type: 'integer', title: '最短间隔(ms)', minimum: 0, maximum: 60000, 'x-hot': true, description: '字数 ≤ 起点时的等待毫秒。默认 3000。' },
+      'worlds.qqbot.sendIntervalMsMax': { type: 'integer', title: '最长间隔(ms)', minimum: 0, maximum: 60000, 'x-hot': true, description: '字数 ≥ 终点时的等待毫秒。默认 10000。' },
       'worlds.qqbot.vision.enabled': { type: 'boolean', title: '开启辅助视觉', 'x-hot': false, description: '用另一个 VLM 描述图片。主模型本身能看图时不必开（图片已作为附件直达主模型，见「图片作为模型附件」）；仅当主模型不支持图片、或想用专门的视觉模型时才开。' },
             'worlds.qqbot.vision.endpoint': { type: 'string', title: '辅助视觉·模型地址', 'x-hot': false, description: 'VLM 的 OpenAI 兼容地址（如 https://api.deepseek.com/v1）。开启辅助视觉后必填。' },
       'worlds.qqbot.vision.apiKeySecret': { type: 'string', title: '辅助视觉·密钥名', 'x-hot': false, description: '密钥在密钥库（部署 .env）里的名字，如 DEEPSEEK_API_KEY；值由框架 secret() 读取，不写在本插件里。开启辅助视觉后必填。' },
@@ -593,6 +716,48 @@ export const QQ_CONFIG_GROUP: ConfigGroup = {
   },
   },
   };
+
+/**
+ * 接收与发送策略面板的配置键；与原面板共用配置，不维护第二套状态。
+ */
+export const QQ_PATCH_KEYS: string[] = [
+  // 接收与唤醒
+  'receiveMode',
+  'triggerKeywords',
+  'replyWake',
+  'historyBackfillLimit',
+  'inputMinIntervalSec',
+  'inputMaxMessagesPerWindow',
+  'batchMaxMessages',
+  'batchWindowMinutes',
+  'idleWakeMinutes',
+  'followWindowMinutes',
+  'wakeContextMessages',
+  'wakeDebounceSeconds',
+  'wakeDebounceMaxMessages',
+  'wakeLogFile',
+  // 拆句与发送间隔
+  'splitReplyBySentence',
+  'atPosition',
+  'sentencesPerMessage',
+  'splitMinSentenceChars',
+  'splitNoSplitChars',
+  'splitForwardChars',
+  'sendIntervalMs',
+  'sendIntervalByChars',
+  'sendIntervalCharsMin',
+  'sendIntervalCharsMax',
+  'sendIntervalMsMin',
+  'sendIntervalMsMax',
+  // 表情池
+  'stickerPoolDir',
+  'stickerPoolChance',
+  'stickerPoolForceTag',
+  'stickerPoolSoloEnabled',
+  'stickerPoolSeparate',
+  'stickerPoolMaxSide',
+  'stickerPoolShrinkOnStart',
+];
 
   /** 语音收发配置分组：收语音转文字、发语音，两种实现可切。路径/模型均不写死，由下方各字段或环境变量决定。 */
   export const QQ_VOICE_GROUP: ConfigGroup = {
@@ -707,7 +872,6 @@ export function normalizeConfig(raw: QQConfigSection): QQWorldConfig {
   c.groups = toIds(c.groups);
   c.privates = toIds(c.privates);
   if (typeof c.privateAggregationWindow !== 'number') c.privateAggregationWindow = QQ_DEFAULTS.privateAggregationWindow;
-  if (!['passive', 'active', 'hybrid'].includes(c.receiveMode as string)) c.receiveMode = QQ_DEFAULTS.receiveMode;
   c.triggerKeywords = (Array.isArray(c.triggerKeywords) ? c.triggerKeywords : String(c.triggerKeywords ?? '').split(/[,，\r\n]+/))
     .filter((s): s is string => typeof s === 'string').map(s => s.trim()).filter(Boolean).slice(0, 50);
   if (typeof c.replyWake !== 'boolean') c.replyWake = QQ_DEFAULTS.replyWake;
@@ -728,6 +892,16 @@ export function normalizeConfig(raw: QQConfigSection): QQWorldConfig {
   if (typeof gr.maxMessages !== 'number' || !Number.isFinite(gr.maxMessages) || gr.maxMessages < 1) {
     gr.maxMessages = QQ_DEFAULTS.gapRecovery.maxMessages;
   }
+  if (!['passive', 'active', 'hybrid', 'batch'].includes(c.receiveMode as string)) c.receiveMode = QQ_DEFAULTS.receiveMode;
+  c.wakeWords = typeof c.wakeWords === 'string' ? c.wakeWords.slice(0, 200) : QQ_DEFAULTS.wakeWords;
+  if (!Number.isInteger(c.batchMaxMessages) || c.batchMaxMessages < 1 || c.batchMaxMessages > 200) c.batchMaxMessages = QQ_DEFAULTS.batchMaxMessages;
+  if (!Number.isInteger(c.batchWindowMinutes) || c.batchWindowMinutes < 1 || c.batchWindowMinutes > 720) c.batchWindowMinutes = QQ_DEFAULTS.batchWindowMinutes;
+  if (!Number.isInteger(c.followWindowMinutes) || c.followWindowMinutes < 0 || c.followWindowMinutes > 720) c.followWindowMinutes = QQ_DEFAULTS.followWindowMinutes;
+  if (!Number.isInteger(c.wakeContextMessages) || c.wakeContextMessages < 0 || c.wakeContextMessages > 200) c.wakeContextMessages = QQ_DEFAULTS.wakeContextMessages;
+  c.wakeLogFile = typeof c.wakeLogFile === 'string' ? c.wakeLogFile.slice(0, 300) : QQ_DEFAULTS.wakeLogFile;
+  if (!Number.isInteger(c.idleWakeMinutes) || c.idleWakeMinutes < 0 || c.idleWakeMinutes > 1440) c.idleWakeMinutes = QQ_DEFAULTS.idleWakeMinutes;
+  if (!Number.isInteger(c.wakeDebounceSeconds) || c.wakeDebounceSeconds < 0 || c.wakeDebounceSeconds > 30) c.wakeDebounceSeconds = QQ_DEFAULTS.wakeDebounceSeconds;
+  if (!Number.isInteger(c.wakeDebounceMaxMessages) || c.wakeDebounceMaxMessages < 1 || c.wakeDebounceMaxMessages > 50) c.wakeDebounceMaxMessages = QQ_DEFAULTS.wakeDebounceMaxMessages;
   if (typeof c.maxSequenceGap !== 'number') c.maxSequenceGap = QQ_DEFAULTS.maxSequenceGap;
   if (typeof c.replyMaxGapSec !== 'number') c.replyMaxGapSec = QQ_DEFAULTS.replyMaxGapSec;
   if (typeof c.maxMessageBytes !== 'number') c.maxMessageBytes = QQ_DEFAULTS.maxMessageBytes;
@@ -737,11 +911,27 @@ export function normalizeConfig(raw: QQConfigSection): QQWorldConfig {
   if (typeof c.splitReplyBySentence !== 'boolean') c.splitReplyBySentence = true;
   if (typeof c.sentencesPerMessage !== 'number') c.sentencesPerMessage = 1;
   if (c.atPosition !== 'head' && c.atPosition !== 'tail') c.atPosition = 'head';
+  if (!Number.isInteger(c.splitMinSentenceChars) || c.splitMinSentenceChars < 0 || c.splitMinSentenceChars > 100) c.splitMinSentenceChars = QQ_DEFAULTS.splitMinSentenceChars;
+  if (!Number.isInteger(c.splitNoSplitChars) || c.splitNoSplitChars < 0 || c.splitNoSplitChars > 5000) c.splitNoSplitChars = QQ_DEFAULTS.splitNoSplitChars;
+  if (!Number.isInteger(c.splitForwardChars) || c.splitForwardChars < 0 || c.splitForwardChars > 20000) c.splitForwardChars = QQ_DEFAULTS.splitForwardChars;
+  if (typeof c.stickerPoolSeparate !== 'boolean') c.stickerPoolSeparate = QQ_DEFAULTS.stickerPoolSeparate;
+  if (!Number.isInteger(c.stickerPoolMaxSide) || c.stickerPoolMaxSide < 0 || c.stickerPoolMaxSide > 4096) c.stickerPoolMaxSide = QQ_DEFAULTS.stickerPoolMaxSide;
+  if (typeof c.stickerPoolShrinkOnStart !== 'boolean') c.stickerPoolShrinkOnStart = QQ_DEFAULTS.stickerPoolShrinkOnStart;
   if (typeof c.sendIntervalMs !== 'number') c.sendIntervalMs = QQ_DEFAULTS.sendIntervalMs;
+  if (typeof c.sendIntervalByChars !== 'boolean') c.sendIntervalByChars = QQ_DEFAULTS.sendIntervalByChars;
+  if (!Number.isInteger(c.sendIntervalCharsMin) || c.sendIntervalCharsMin < 0 || c.sendIntervalCharsMin > 5000) c.sendIntervalCharsMin = QQ_DEFAULTS.sendIntervalCharsMin;
+  if (!Number.isInteger(c.sendIntervalCharsMax) || c.sendIntervalCharsMax < 1 || c.sendIntervalCharsMax > 20000) c.sendIntervalCharsMax = QQ_DEFAULTS.sendIntervalCharsMax;
+  if (c.sendIntervalCharsMax <= c.sendIntervalCharsMin) c.sendIntervalCharsMax = Math.min(c.sendIntervalCharsMin + 1, 20000);
+  if (!Number.isInteger(c.sendIntervalMsMin) || c.sendIntervalMsMin < 0 || c.sendIntervalMsMin > 60000) c.sendIntervalMsMin = QQ_DEFAULTS.sendIntervalMsMin;
+  if (!Number.isInteger(c.sendIntervalMsMax) || c.sendIntervalMsMax < 0 || c.sendIntervalMsMax > 60000) c.sendIntervalMsMax = QQ_DEFAULTS.sendIntervalMsMax;
   if (typeof c.deliverImageAttachments !== 'boolean') c.deliverImageAttachments = QQ_DEFAULTS.deliverImageAttachments;
   if (typeof c.emojiDir !== 'string' || !c.emojiDir) c.emojiDir = QQ_DEFAULTS.emojiDir;
   if (typeof c.imageDir !== 'string' || !c.imageDir) c.imageDir = QQ_DEFAULTS.imageDir;
   if (typeof c.fileDir !== 'string' || !c.fileDir) c.fileDir = QQ_DEFAULTS.fileDir;
+  if (typeof c.stickerPoolDir !== 'string') c.stickerPoolDir = QQ_DEFAULTS.stickerPoolDir;
+  if (!Number.isInteger(c.stickerPoolChance) || c.stickerPoolChance < 0 || c.stickerPoolChance > 100) c.stickerPoolChance = QQ_DEFAULTS.stickerPoolChance;
+  if (typeof c.stickerPoolForceTag !== 'boolean') c.stickerPoolForceTag = QQ_DEFAULTS.stickerPoolForceTag;
+  if (typeof c.stickerPoolSoloEnabled !== 'boolean') c.stickerPoolSoloEnabled = QQ_DEFAULTS.stickerPoolSoloEnabled;
   if (c.imageTransport !== 'auto' && c.imageTransport !== 'path' && c.imageTransport !== 'base64') c.imageTransport = QQ_DEFAULTS.imageTransport;
   if (typeof c.timezone !== 'string' || !c.timezone) c.timezone = QQ_DEFAULTS.timezone;
   if (typeof c.mode !== 'string') c.mode = 'reverse';

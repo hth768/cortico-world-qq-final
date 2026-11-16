@@ -12,6 +12,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 // 这样把本仓单独 clone 出来构建时也能跑。
 function loadEsbuild() {
   const candidates = [
+    resolve(__dirname, '../node_modules/esbuild'),
     resolve(__dirname, '../../../Cortico/node_modules/esbuild'),
     resolve(__dirname, '../../../../node_modules/esbuild'),
     resolve(__dirname, '../../Cortico/node_modules/esbuild'),

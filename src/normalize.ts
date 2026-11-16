@@ -2,6 +2,7 @@ import { nowIso, shortTime } from 'cortico/core/util.ts';
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { faceName, faceIdByName } from './qface-map.ts';
+import { STICKER_POOL_SENTINEL } from './sticker-tag.ts';
 import type { OneBotSegment } from './types.ts';
 
 /**
@@ -213,7 +214,7 @@ export function buildOutgoing(text: string, emojiDir = '', imageDir = '', imageT
     return { type: 'image', data: { file } };
   };
   const segments: OneBotSegment[] = [];
-  const re = /\[((?:表情包:|图片:)[^\[\]]{0,200}|[^\[\]]{1,40})\]|@([^\s@]{1,30})/g;
+  const re = /\[((?:表情包:|图片:)[^\[\]]{0,200}|[^\[\]]{1,40})\]|@([^\s@，,。！？!?；;：:()[\]{}<>]{1,30})/g;
   let last = 0;
   let m: RegExpExecArray | null;
   while ((m = re.exec(text)) !== null) {
@@ -269,6 +270,74 @@ export interface SplitReplyOptions {
   sentencesPerMessage: number;
   /** 单条消息字节上限，超过则对文字再按字节硬切。 */
   maxBytes: number;
+  /** 短句合并阈值：一句的「字数」低于该值时不单独成条，并入相邻一条（0=关闭）。 */
+  minSentenceChars?: number;
+  /** 整段字数达到该值时放弃拆句、整段作为一条发送（0=关闭）。 */
+  noSplitChars?: number;
+  /** 整段字数达到该值时改用「合并转发」一张卡片发送（0=关闭）。 */
+  forwardChars?: number;
+}
+
+/**
+ * 「字数」：不计空白和标点/符号的可见字符数（中文一字记 1，英文一个字母记 1，emoji 不计）。
+ * 用它判断「太棒了！」这类短句：标点不算字，所以是 3 字而不是 4。
+ */
+export function countChars(text: string): number {
+  let n = 0;
+  for (const ch of text) {
+    if (ch === STICKER_POOL_SENTINEL) continue; // 定位哨兵不可见、最终不发出，不算字
+    if (/\s/.test(ch)) continue;
+    if (/[\p{P}\p{S}]/u.test(ch)) continue;
+    n += 1;
+  }
+  return n;
+}
+
+/**
+ * 按字数算发送间隔（模拟真人节奏）：字数 ≤ minChars 取 minMs，≥ maxChars 取 maxMs，中间线性插值。
+ * 参数非法（maxChars <= minChars、minMs > maxMs）时退化为安全取值，绝不抛错。
+ */
+export function sendIntervalForChars(
+  chars: number,
+  minChars: number,
+  maxChars: number,
+  minMs: number,
+  maxMs: number,
+): number {
+  const loChars = Number.isFinite(minChars) && minChars > 0 ? minChars : 0;
+  const hiChars = Number.isFinite(maxChars) && maxChars > loChars ? maxChars : loChars + 1;
+  const loMs = Number.isFinite(minMs) && minMs >= 0 ? minMs : 0;
+  const hiMsRaw = Number.isFinite(maxMs) && maxMs >= 0 ? maxMs : loMs;
+  const hiMs = hiMsRaw < loMs ? loMs : hiMsRaw;
+  const n = Number.isFinite(chars) && chars > 0 ? chars : 0;
+  if (n <= loChars) return Math.round(loMs);
+  if (n >= hiChars) return Math.round(hiMs);
+  const t = (n - loChars) / (hiChars - loChars);
+  return Math.round(loMs + (hiMs - loMs) * t);
+}
+
+/**
+ * 短句并入相邻句：一句话字数不足 minChars 时，优先接到前一条尾巴上；
+ * 若它排在最前面（前面还没东西），就先攒着、并进后面第一条（保持原顺序）。
+ */
+export function mergeShortSentences(sentences: string[], minChars: number): string[] {
+  if (!(minChars > 0)) return sentences;
+  const out: string[] = [];
+  let carry = '';
+  for (const s of sentences) {
+    if (countChars(s) < minChars) {
+      if (out.length) out[out.length - 1] += s;
+      else carry += s;
+      continue;
+    }
+    out.push(carry + s);
+    carry = '';
+  }
+  if (carry) {
+    if (out.length) out[out.length - 1] += carry;
+    else out.push(carry);
+  }
+  return out;
 }
 
 /**
@@ -290,12 +359,9 @@ export function splitReplyIntoMessages(segments: OneBotSegment[], opts: SplitRep
         .map((s) => (s.data as { text?: string }).text ?? '')
         .join('');
       const faces = textParts.filter((s) => s.type === 'face');
-      // at 段必须跟着首条走：拆句时只重拼 text/face，@ 会被丢掉（表现为「发出去了但没亮红字」）
       const ats = textParts.filter((s) => s.type === 'at');
-      const sentences = fullText
-        .split(/(?<=[。！？!?；;])|\r\n|[\r\n]/)
-        .map((s) => s.trim())
-        .filter(Boolean);
+      const heads = textParts.filter((s) => s.type === 'reply');
+      const sentences = splitSentences(fullText, opts.minSentenceChars ?? 0);
       if (sentences.length <= 1) {
         groups.push(textParts);
       } else {
@@ -309,6 +375,7 @@ export function splitReplyIntoMessages(segments: OneBotSegment[], opts: SplitRep
             groups.push([{ type: 'text', data: { text: chunk } }]);
           }
         }
+        if (heads.length && groups.length) groups[0].unshift(...heads);
         if (faces.length && groups.length) groups[groups.length - 1].push(...faces);
         if (ats.length && groups.length) {
           if (opts.atPosition === 'tail') groups[groups.length - 1].push(...ats);
@@ -317,8 +384,22 @@ export function splitReplyIntoMessages(segments: OneBotSegment[], opts: SplitRep
       }
     }
   }
-  for (const img of images) groups.push([img]);
-  return groups.length ? groups : [[{ type: 'text', data: { text: '' } }]];
+  // 即使关闭按句拆分或只有一句，也必须遵守字节上限；保留全部非文本段的位置。
+  const bounded: OneBotSegment[][] = [];
+  for (const group of groups) {
+    let current: OneBotSegment[] = [];
+    for (const segment of group) {
+      if (segment.type !== 'text' || opts.maxBytes <= 0) { current.push(segment); continue; }
+      const parts = splitLongText(String(segment.data.text ?? ''), opts.maxBytes);
+      parts.forEach((part, i) => {
+        current.push({ type: 'text', data: { text: part } });
+        if (i < parts.length - 1) { bounded.push(current); current = []; }
+      });
+    }
+    if (current.length) bounded.push(current);
+  }
+  for (const img of images) bounded.push([img]);
+  return bounded.length ? bounded : [[{ type: 'text', data: { text: '' } }]];
 }
 
 /** 把 [表情N] 标记展开成可读名称（用于 env/正文展示）。 */
@@ -328,37 +409,120 @@ export function renderTextWithFaces(text: string): string {
 
 /** 把长文本按字节数切分为多条（fat-fish split_for_sending 思路）。 */
 export function splitLongText(text: string, maxBytes: number): string[] {
-  if (Buffer.byteLength(text, 'utf8') <= maxBytes) return [text];
-  const lines = text.split('\n');
+  // 按 Unicode 码点累计 UTF-8 字节，避免拆开代理对或在很小的上限下无法前进。
+  const limit = Number.isFinite(maxBytes) ? Math.max(4, Math.floor(maxBytes)) : Infinity;
   const chunks: string[] = [];
-  let cur = '';
-  for (const line of lines) {
-    const lineBytes = Buffer.byteLength(line, 'utf8');
-    const curBytes = Buffer.byteLength(cur, 'utf8');
-    if (lineBytes > maxBytes) {
-      // 单行长于上限：硬切
-      if (cur) {
-        chunks.push(cur);
-        cur = '';
-      }
-      let rest = line;
-      while (Buffer.byteLength(rest, 'utf8') > maxBytes) {
-        let cut = maxBytes;
-        while (cut > 0 && Buffer.byteLength(rest.slice(0, cut), 'utf8') > maxBytes) cut -= 8;
-        chunks.push(rest.slice(0, cut));
-        rest = rest.slice(cut);
-      }
-      cur = rest;
-      continue;
-    }
-    if (curBytes + lineBytes + 1 > maxBytes && cur) {
-      chunks.push(cur);
-      cur = '';
-    }
-    cur = cur ? `${cur}\n${line}` : line;
+  let current = '', bytes = 0;
+  for (const ch of text) {
+    const size = Buffer.byteLength(ch, 'utf8');
+    if (current && bytes + size > limit) { chunks.push(current); current = ''; bytes = 0; }
+    current += ch; bytes += size;
   }
-  if (cur) chunks.push(cur);
+  if (current) chunks.push(current);
   return chunks;
+}
+
+/** 合并转发节点（OneBot node 段，身份由 world 层填成本 bot）。 */
+export interface ReplyForwardNode {
+  type: 'node';
+  data: { user_id?: number; nickname?: string; content: OneBotSegment[] };
+}
+
+export type ReplyPlanMode = 'messages' | 'forward';
+
+export interface ReplyPlan {
+  mode: ReplyPlanMode;
+  /** mode==='messages'：按顺序逐条发送的分组；forward 时为空数组。 */
+  groups: OneBotSegment[][];
+  /** mode==='forward'：合并转发节点；messages 时为空数组。 */
+  nodes: ReplyForwardNode[];
+  /** 命中的规则（排查用）。 */
+  reason: 'split' | 'no-split' | 'forward';
+  /** 整段「字数」（排查用）。 */
+  chars: number;
+}
+
+/** 按句切分（同一套标点规则），供常规拆句与合并转发共用。 */
+function splitSentences(fullText: string, minChars: number): string[] {
+  const raw = fullText
+    .split(/(?<=[。！？!?；;])|\r\n|[\r\n]/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return mergeShortSentences(raw, minChars);
+}
+
+/** 合并转发：每个 node 放 sentencesPerMessage 句；表情跟最后一个文字 node，图片各占一个 node。 */
+function buildForwardNodes(
+  textParts: OneBotSegment[],
+  images: OneBotSegment[],
+  opts: SplitReplyOptions,
+  minChars: number,
+): ReplyForwardNode[] {
+  const nodes: ReplyForwardNode[] = [];
+  const fullText = textParts
+    .filter((s) => s.type === 'text')
+    .map((s) => (s.data as { text?: string }).text ?? '')
+    .join('');
+  const faces = textParts.filter((s) => s.type === 'face');
+  // at / reply 段进不了纯文本 node，但丢掉就等于「@ 了却没 @ 到」，塞进第一个 node 的头部。
+  const heads = textParts.filter((s) => s.type === 'reply');
+  const ats = textParts.filter((s) => s.type === 'at');
+  const sentences = splitSentences(fullText, minChars);
+  const per = Math.max(1, opts.sentencesPerMessage || 1);
+  for (let i = 0; i < sentences.length; i += per) {
+    const chunk = sentences.slice(i, i + per).join('');
+    // 单个 node 仍超字节上限时继续按字节切，避免协议端拒绝超大 node
+    const pieces = opts.maxBytes > 0 ? splitLongText(chunk, opts.maxBytes) : [chunk];
+    for (const piece of pieces) {
+      nodes.push({ type: 'node', data: { content: [{ type: 'text', data: { text: piece } }] } });
+    }
+  }
+  if (nodes.length && heads.length) nodes[0].data.content.unshift(...heads);
+  if (nodes.length && ats.length) {
+    if (opts.atPosition === 'tail') nodes[nodes.length - 1].data.content.push(...ats);
+    else nodes[0].data.content.unshift(...ats);
+  }
+  if (nodes.length && faces.length) nodes[nodes.length - 1].data.content.push(...faces);
+  for (const img of images) nodes.push({ type: 'node', data: { content: [img] } });
+  return nodes;
+}
+
+/**
+ * 决定这条回复怎么发：常规拆句（含短句合并）/ 超长整段一条 / 超长转合并转发。
+ * 判断顺序按字数从大到小：≥forwardChars 转卡片，≥noSplitChars 整段，其余常规拆句。
+ */
+export function planReply(segments: OneBotSegment[], opts: SplitReplyOptions): ReplyPlan {
+  const minChars = Math.max(0, opts.minSentenceChars ?? 0);
+  const noSplitChars = Math.max(0, opts.noSplitChars ?? 0);
+  const forwardChars = Math.max(0, opts.forwardChars ?? 0);
+  const textParts = segments.filter((s) => s.type !== 'image');
+  const images = segments.filter((s) => s.type === 'image');
+  const fullText = textParts
+    .filter((s) => s.type === 'text')
+    .map((s) => (s.data as { text?: string }).text ?? '')
+    .join('');
+  const chars = countChars(fullText);
+
+  if (forwardChars > 0 && chars >= forwardChars) {
+    const nodes = buildForwardNodes(textParts, images, opts, minChars);
+    if (nodes.length) return { mode: 'forward', groups: [], nodes, reason: 'forward', chars };
+  }
+  if (noSplitChars > 0 && chars >= noSplitChars) {
+    return {
+      mode: 'messages',
+      groups: splitReplyIntoMessages(segments, { ...opts, splitBySentence: false }),
+      nodes: [],
+      reason: 'no-split',
+      chars,
+    };
+  }
+  return {
+    mode: 'messages',
+    groups: splitReplyIntoMessages(segments, { ...opts, minSentenceChars: minChars }),
+    nodes: [],
+    reason: 'split',
+    chars,
+  };
 }
 
 /** 解析 OneBot json 卡片描述（minimax / 掘地求生 / 红石等小游戏卡片）。 */

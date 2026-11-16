@@ -6,6 +6,10 @@ import { qqDefaults, qqTimezoneOptions, type QQConfigSection } from './config.ts
 
 /** 每个工具一句给人看的话;市场与扩展页按界面语言取。 */
 const TOOL_SUMMARIES: Record<string, DescribeText> = {
+  qq_sticker_pool_shrink: {
+    zh: '整理随机表情池：预览或原地压缩过大的图片。',
+    en: 'Preview or resize oversized images in the sticker pool.',
+  },
   qq_inbox: {
     zh: 'QQ 主动查收：看积压、读最新或最早消息、清空未读、预约或取消查收提醒。',
     en: 'QQ inbox: inspect counts, read newest or oldest messages, clear unread items, or schedule a check.',

@@ -1,6 +1,7 @@
 // src/console/client.ts
 var TUTORIAL_URL = "https://github.com/hth768/cortico-world-qq-final/blob/main/docs/guide.md";
 var MODULES = [
+  { id: "patch", title: "\u63A5\u6536\u4E0E\u53D1\u9001\u7B56\u7565", desc: "\u914D\u7F6E\u9879\u6C47\u603B\uFF1A\u6279\u91CF\u6295\u9012\u3001\u5524\u9192\u8BCD\u4E0E\u4E34\u65F6\u63A5\u7BA1\u3001\u9632\u6296\u3001\u62C6\u53E5\u4E0E\u53D1\u9001\u95F4\u9694\u3001\u8868\u60C5\u6C60\u3002\u539F\u9762\u677F\u91CC\u4E5F\u80FD\u6539\uFF0C\u8FD9\u91CC\u662F\u96C6\u4E2D\u89C6\u56FE\u3002", group: "world:qqbot", prefix: "@patch", topOnly: false },
   { id: "general", title: "\u8FDE\u63A5\u4E0E\u76D1\u542C", desc: "OneBot \u8FDE\u63A5\u53C2\u6570\u4E0E\u76D1\u542C\u540D\u5355\uFF1B\u8FDE\u63A5\u7C7B\u6539\u52A8\u9700\u91CD\u542F\u751F\u6548\u3002", group: "world:qqbot", prefix: "", topOnly: true },
   { id: "vision", title: "\u89C6\u89C9", desc: "\u8F85\u52A9\u89C6\u89C9\uFF08VLM\uFF09\uFF1A\u63A5\u6536\u56FE\u7247\u65F6\u7528\u89C6\u89C9\u6A21\u578B\u7406\u89E3\u3002", group: "world:qqbot", prefix: "worlds.qqbot.vision.", topOnly: false },
   { id: "sticker", title: "\u8868\u60C5\u5305", desc: "\u81EA\u52A8\u6536\u85CF\u8868\u60C5\u5305\uFF1A\u4E0B\u8F7D\u6D88\u606F\u91CC\u7684\u56FE\u7247\u5E76\u6807\u6CE8\u60C5\u611F/\u7528\u5904\u3002", group: "world:qqbot", prefix: "worlds.qqbot.sticker.", topOnly: false },
@@ -50,7 +51,7 @@ function renderField(ctx, def, value, commit) {
     const v = def.enum.includes(String(value)) ? String(value) : def.enum[0];
     control = ui.select({
       value: v,
-      options: def.enum.map((e) => ({ value: e, label: def.key === "worlds.qqbot.receiveMode" ? { passive: "\u88AB\u52A8\u6295\u9012", active: "\u4E3B\u52A8\u67E5\u6536\uFF08\u51CF\u5C11\u5524\u9192\uFF09", hybrid: "\u6DF7\u5408\u6A21\u5F0F" }[e] ?? e : e })),
+      options: def.enum.map((e) => ({ value: e, label: def.key === "worlds.qqbot.receiveMode" ? { passive: "\u88AB\u52A8\u6295\u9012", active: "\u4E3B\u52A8\u67E5\u6536\uFF08\u51CF\u5C11\u5524\u9192\uFF09", hybrid: "\u6DF7\u5408\u6A21\u5F0F", batch: "\u6279\u91CF\u6295\u9012\uFF0820\u6761/10\u5206\u949F\uFF09" }[e] ?? e : e })),
       onChange: (v2) => commit(v2)
     });
   } else if (def.type === "integer" || def.type === "number") {

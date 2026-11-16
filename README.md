@@ -1,5 +1,19 @@
 # cortico-world-qq-final
 
+## 0.6.52：批量接收与随机表情池
+
+以下功能基于 0.6.51 加入，可在「接收与发送策略」面板统一设置，原有配置面板也可编辑。
+
+- `receiveMode=batch`：普通群消息满 `batchMaxMessages` 条（默认 20）或最老一条等待 `batchWindowMinutes` 分钟（默认 10）后合并投递。私聊、@、唤醒关键词及启用的引用唤醒继续提前处理。缓冲随未读箱保存，正常重启后继续；仅在宿主确认成功后标记已读，失败 5 秒后重试。原有未读箱容量与保存期限仍适用。
+- `followWindowMinutes`：唤醒后整个群暂时参与实时对话，所有发送者都可续期；0（默认）关闭。`wakeDebounceSeconds` 按发送者等待下一句，0（默认）关闭，达到 `wakeDebounceMaxMessages` 条则结束等待。图片、文件、视频与转发会逐条处理后合并，保留原发送者和消息编号。原有 `inputMinIntervalSec` 继续限制投递间隔。
+- `wakeContextMessages` 控制唤醒时一起投递的批量未读前情（默认 20）；`historyBackfillLimit` 继续控制此前群聊片段。批量模式中的 `idleWakeMinutes`（默认 30，0 关闭）允许群静默后下一条消息提前到达；临时接管和群活动时间在重启后清零。
+- `triggerKeywords` 沿用现有关键词配置；兼容读取社区版的 `wakeWords`。可选 `wakeLogFile` 记录时间、群号、投递类型和条数，默认留空，不写入聊天正文。
+- `stickerPoolDir` 指向本地目录，一级子目录作为分类；空目录会创建默认分类和说明。`[表情]` 全池随机，`[表情:开心]` 按分类抽取。概率由 `stickerPoolChance` 控制；允许单发时，只有一个标记会必定发送一张图片，不受概率影响。池为空、标记被删后没有正文或发送失败时会明确返回失败。`\\[表情:开心]` 可展示字面标记，原有 `[表情14]`、`[表情包:文件名]` 不变。
+- `stickerPoolMaxSide` 默认为 250 像素，发送前用 FFmpeg 压缩到缓存，保留原图；缺少 FFmpeg 时发送原图。`qq_sticker_pool_shrink(dryRun=true)` 只预览，`dryRun=false` 原地整理整库；启动时原地整理默认关闭。图片传输沿用 `imageTransport`，支持远端 base64。
+- `splitMinSentenceChars`、`splitNoSplitChars`、`splitForwardChars` 默认均为 0（关闭），按需启用短句合并、长文本整段或转发卡片。单条始终遵守字节上限；转发不支持时回退普通消息。`sendIntervalByChars` 可按字数延长发送间隔，默认关闭。
+
+暂停、取消监听、切换账号或接收模式后，旧队列不会绕过当前设置继续投递；主动查收或清空已消费的消息不会重复出现。
+
 ## 0.6.46：主动查收，减少频繁唤醒
 
 扩展的「连接与监听 → 消息接收模式」新增三个选项，保存后重启扩展生效。默认使用混合模式；新配置及尚未设置此选项的旧配置都会采用混合模式，已明确选择的模式保留。

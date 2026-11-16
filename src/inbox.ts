@@ -3,10 +3,10 @@ import { dirname } from 'node:path';
 import type { OneBotMessage } from './types.ts';
 import type { QZoneEventEnvelope } from './qzone.ts';
 
-export type ReceiveMode = 'passive' | 'active' | 'hybrid';
+export type ReceiveMode = 'passive' | 'active' | 'hybrid' | 'batch';
 export type InboxPayload = { kind: 'message'; event: OneBotMessage } | { kind: 'notice'; event: OneBotMessage }
   | { kind: 'qzone'; event: QZoneEventEnvelope };
-export type InboxItem = InboxPayload & { id: number; address: string; receivedAt: number; selfId: number; bytes: number };
+export type InboxItem = InboxPayload & { id: number; address: string; receivedAt: number; selfId: number; bytes: number; delivery?: 'batch' | 'wake' | 'idle' | 'follow' };
 export const INBOX_LIMITS = { perConversation: 200, total: 2000, bytes: 16 * 1024 * 1024, entryBytes: 256 * 1024, ageMs: 7 * 86400_000 };
 
 /** 混合模式只让私聊、明确 @ 自己和戳自己实时到达；主动模式无逐条唤醒例外。 */
@@ -58,7 +58,8 @@ export class QQInbox {
           !Number.isFinite(item.receivedAt) || !/^(?:(?:group|private):[1-9]\d*|qzone)$/.test(item.address) ||
           !['message', 'notice', 'qzone'].includes(item.kind) || !item.event || typeof item.event !== 'object') continue;
         const bytes = Buffer.byteLength(JSON.stringify(item.event));
-        if (bytes <= INBOX_LIMITS.entryBytes) this.items.push({ ...item, bytes });
+        if (bytes <= INBOX_LIMITS.entryBytes) this.items.push({ ...item, bytes,
+          delivery: ['batch', 'wake', 'idle', 'follow'].includes(item.delivery) ? item.delivery : undefined });
       }
       this.nextId = Math.max(0, ...this.items.map((i) => i.id)) + 1;
       this.dropped = Number.isSafeInteger(saved.dropped) && saved.dropped >= 0 ? saved.dropped : 0;
@@ -67,14 +68,14 @@ export class QQInbox {
     } catch (e) { this.onError(e); }
   }
 
-  add(address: string, payload: InboxPayload, selfId = 0): void {
+  add(address: string, payload: InboxPayload, selfId = 0, delivery?: InboxItem['delivery']): void {
     if (!/^(?:(?:group|private):[1-9]\d*|qzone)$/.test(address)) return;
     if (payload.kind === 'message' && payload.event.message_id != null && this.items.some((i) => i.kind === 'message' &&
       i.selfId === selfId && i.address === address && i.event.message_id === payload.event.message_id)) return;
     const json = JSON.stringify(payload.event);
     const bytes = Buffer.byteLength(json);
     if (bytes > INBOX_LIMITS.entryBytes) this.dropped++;
-    else this.items.push({ ...payload, event: JSON.parse(json), address, selfId, bytes, id: this.nextId++, receivedAt: this.now() });
+    else this.items.push({ ...payload, event: JSON.parse(json), address, selfId, bytes, id: this.nextId++, receivedAt: this.now(), ...(delivery ? { delivery } : {}) });
     this.trim();
     this.changed();
   }
@@ -138,6 +139,14 @@ export class QQInbox {
   acknowledge(id: number): void {
     this.items = this.items.filter((i) => i.id !== id);
     this.changed();
+  }
+
+  has(id: number): boolean { this.trim(); return this.items.some(i => i.id === id); }
+
+  /** 自动缓冲的筛选不受普通旧未读的分页位置影响；不复制消息正文。 */
+  pending(address: string): InboxItem[] {
+    this.trim();
+    return this.items.filter(i => i.address === address && i.kind === 'message' && i.delivery);
   }
 
   plan(at: number | null): void { this.checkAt = at; this.changed(); }
