@@ -446,6 +446,7 @@ export const QQ_DEFAULTS: QQWorldConfig = {
   },
   qzone: {
     enabled: false,
+    postReminderEnabled: true,
     tickSec: 900,
     chancePerTick: 0.15,
     dailyQuota: 5,
@@ -680,6 +681,7 @@ export const QQ_CONFIG_GROUP: ConfigGroup = {
       },
       'worlds.qqbot.proactive.dailyQuota': { type: 'integer', title: '每日上限', minimum: 0, maximum: 200, 'x-hot': true, description: '每日主动消息条数上限（0=不限）。' },
       'worlds.qqbot.qzone.enabled': { type: 'boolean', title: 'QQ空间动态', 'x-hot': false, description: '开启后可在 QQ 空间发动态、自动冒泡、回复评论。需重启生效。' },
+      'worlds.qqbot.qzone.postReminderEnabled': { type: 'boolean', title: '提醒 bot 发说说', 'x-hot': true, description: '开启后按设定的间隔和概率提醒 bot 发空间动态。关闭后仍可手动发说说，评论回复由原设置控制。保存后立即生效。' },
       'worlds.qqbot.qzone.dailyQuota': { type: 'integer', title: '每日自动动态上限', minimum: 0, maximum: 50, 'x-hot': true, description: '后台自动发动态的每日条数上限（0=不限）。' },
       'worlds.qqbot.qzone.permission': { type: 'integer', title: '动态可见权限', minimum: 1, maximum: 128, 'x-hot': true, description: 'ugc_right：1=公开（默认）/4=好友/16=指定人/64=仅自己/128=黑名单（值随 NapCat/SnowLuma 版本）。' },
       'worlds.qqbot.qzone.imageMode': { type: 'string', title: '自动附图', enum: ['none', 'recent'], 'x-hot': true, description: '未指定 images 时生效：none=不附图，recent=使用最近 QQ 图片。显式 images 支持公开链接、base64 和库内图片/表情包标记（不支持任意本机路径）。' },
@@ -988,6 +990,7 @@ export function normalizeConfig(raw: QQConfigSection): QQWorldConfig {
   Object.assign(c.qzone, { ...QQ_DEFAULTS.qzone, ...(c.qzone as Record<string, unknown>) });
   const q = c.qzone as Record<string, unknown>;
   if (typeof q.enabled !== 'boolean') q.enabled = false;
+  if (typeof q.postReminderEnabled !== 'boolean') q.postReminderEnabled = QQ_DEFAULTS.qzone.postReminderEnabled;
   if (typeof q.tickSec !== 'number') q.tickSec = QQ_DEFAULTS.qzone.tickSec;
   if (typeof q.chancePerTick !== 'number') q.chancePerTick = QQ_DEFAULTS.qzone.chancePerTick;
   if (typeof q.dailyQuota !== 'number') q.dailyQuota = QQ_DEFAULTS.qzone.dailyQuota;

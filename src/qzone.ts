@@ -11,7 +11,6 @@ import { isIP } from 'node:net';
 import type { Logger } from 'cortico/core/types.ts';
 import type { QQApi } from './types.ts';
 import type { QQIdentity } from './definition.ts';
-import type { QZoneConfig } from './config.ts';
 
 export interface QZoneAutoReplyConfig {
   enabled: boolean;
@@ -22,6 +21,8 @@ export interface QZoneAutoReplyConfig {
 export interface QZoneConfig {
   /** 是否启用 QQ 空间（动态/评论回复）。 */
   enabled: boolean;
+  /** 提醒主模型发说说；只控制后台发帖提醒。 */
+  postReminderEnabled: boolean;
   /** 自动冒泡：每 tick 概率发一条动态。 */
   tickSec: number;
   /** 每个 tick 自动发动态的概率（0~1）。 */
@@ -57,6 +58,7 @@ export interface QZonePosterOptions {
   getContext: () => string;
   getRecentImageUrl: () => string | null;
   isPaused: () => boolean;
+  allowsCommentReplies: () => boolean;
   /** 评论 ingestion：把评论作为外部事件喂给框架（沉淀记忆）。类型收紧为带 ts 的 envelope，漏字段编译期即报错。 */
   pushEvent: (e: QZoneEventEnvelope) => void;
   /** 由 world 注入：把"请主模型发一条动态/回一条评论"的请求交给主模型（事件驱动，不再用第二模型）。 */
@@ -123,6 +125,7 @@ export class QZonePoster {
   private readonly getContext: () => string;
   private readonly getRecentImageUrl: () => string | null;
   private readonly isPaused: () => boolean;
+  private readonly allowsCommentReplies: () => boolean;
   private readonly pushEvent: (e: QZoneEventEnvelope) => void;
   private readonly requestLLM: (nudge: string, kind: 'post' | 'reply', meta?: Record<string, unknown>) => void;
   private readonly identity: () => QQIdentity;
@@ -140,6 +143,7 @@ export class QZonePoster {
     this.getContext = opts.getContext;
     this.getRecentImageUrl = opts.getRecentImageUrl;
     this.isPaused = opts.isPaused;
+    this.allowsCommentReplies = opts.allowsCommentReplies;
     this.pushEvent = opts.pushEvent;
     this.requestLLM = opts.requestLLM;
     this.identity = opts.identity;
@@ -151,7 +155,11 @@ export class QZonePoster {
   }
 
   get scheduled(): boolean {
-    return this.cfg.enabled && this.cfg.chancePerTick > 0;
+    return this.cfg.enabled && this.cfg.postReminderEnabled && this.cfg.chancePerTick > 0;
+  }
+
+  private get autoReplyEnabled(): boolean {
+    return this.allowsCommentReplies() && this.cfg.commentAction === 'auto' && this.cfg.autoReplyComments.enabled;
   }
 
   start(): void {
@@ -414,7 +422,7 @@ export class QZonePoster {
       meta: { conv: `qzone:${tid}`, tid, commentId },
     });
     // 2) 自动回复：事件驱动（请主模型调 qq_qzone（action=reply）），不再用第二模型生成
-    if (this.cfg.commentAction !== 'auto' || !this.cfg.autoReplyComments.enabled) return;
+    if (!this.autoReplyEnabled) return;
     this.rolloverDay();
     const now = Date.now();
     if (now - this.state.lastReplyAt < this.cfg.autoReplyComments.cooldownSec * 1000) return;
@@ -436,6 +444,7 @@ export class QZonePoster {
     if (!this.cfg.enabled) return;
     if (this.isPaused()) return;
     this.rolloverDay();
+    if (!this.scheduled) return;
     if (this.cfg.dailyQuota > 0 && this.state.dailyCount >= this.cfg.dailyQuota) return;
     if (Math.random() >= this.cfg.chancePerTick) return;
     const ctx = this.getContext().slice(-3000);
@@ -469,7 +478,7 @@ export class QZonePoster {
       enabled: this.cfg.enabled,
       dailyQuota: this.cfg.dailyQuota,
       dailyCount: this.state.dailyCount,
-      autoReply: this.cfg.commentAction === 'auto' && this.cfg.autoReplyComments.enabled,
+      autoReply: this.autoReplyEnabled,
       replyDailyCount: this.state.replyDailyCount,
       lastPosts: this.state.lastPosts,
     };

@@ -254,6 +254,45 @@ test('默认混合模式仅私聊/@自己/戳自己唤醒，显式被动模式�
   assert.equal(JSON.parse(await passive.call({ action: 'peek' })).total, 0);
 });
 
+test('空间发帖提醒可在运行时开关；关闭后仍可手动发帖，评论按接收模式处理', async (t) => {
+  for (const mode of ['passive', 'hybrid', 'batch', 'active']) {
+    const f = fixture(t, mode, { qzone: {
+      enabled: true, chancePerTick: 1, autoReplyComments: { enabled: true },
+    } });
+    f.world.initQzone();
+    const key = 'worlds.qqbot.qzone.postReminderEnabled';
+    const panel = await f.world.invoke('qzone', 'config', ['world:qqbot', 'worlds.qqbot.qzone.', false]);
+    assert.equal(panel.values[key], true, '升级旧配置时沿用原提醒行为');
+    assert.ok(panel.properties.some((p: any) => p.key === key && p.type === 'boolean' && p.xHot));
+
+    const postReminders = () => f.events.filter(e => e.type === 'qq.qzone.post').length;
+    const expected = mode === 'active' ? 0 : 1;
+    await f.world.qzone.tick();
+    assert.equal(postReminders(), expected, mode);
+    f.config.qzone.postReminderEnabled = false;
+    await f.world.qzone.tick();
+    assert.equal(postReminders(), expected, mode);
+
+    const tool = f.world.tools().find((v: any) => v.name === 'qq_qzone');
+    const status = await tool.handler({ action: 'status' }, {});
+    assert.match(textOf(status), /提醒 bot 发说说=关/);
+    let posted = '';
+    f.world.driver.callApi = async (action: string, params: any) => {
+      assert.equal(action, 'send_qzone_msg');
+      posted = params.content;
+      return null;
+    };
+    await tool.handler({ action: 'post', content: '手动发一条' }, {});
+    assert.equal(posted, '手动发一条', mode);
+
+    f.world.qzone.onEvent({ type: 'qq.message.comment.new', data: { tid: 'p1', commentId: 'c1', text: '评论' } });
+    assert.equal(f.events.some(e => e.type === 'qq.qzone.reply'), mode === 'passive', mode);
+    f.config.qzone.postReminderEnabled = true;
+    await f.world.qzone.tick();
+    assert.equal(postReminders(), expected * 2, mode);
+  }
+});
+
 test('空间评论和自动回复保持安静；随机主动聊天定时器在主动模式下不启动', async (t) => {
   const f = fixture(t, 'active', { qzone: { ...structuredClone(QQ_DEFAULTS.qzone), enabled: true,
     commentAction: 'auto', autoReplyComments: { enabled: true, cooldownSec: 0, dailyQuota: 10 } } });

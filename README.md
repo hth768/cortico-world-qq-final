@@ -132,6 +132,7 @@ Cortico 的 **QQ（OneBot v11 / NapCat）** World 扩展。以 `fat-fish` 仓库
 | `vision.videoAudioEnabled` | `true` | 是否把每个时间窗的音频送入当前 ASR 转写 |
 | `vision.videoMaxBytes` | `67108864` | 单个视频下载上限，默认 64 MiB |
 | `qzone.enabled` | `false` | 启用 QQ 空间动态（说说）功能（需重启生效） |
+| `qzone.postReminderEnabled` | `true` | 「QQ空间 → 提醒 bot 发说说」。保存后立即生效；关闭后仍可手动发说说，空间评论按原设置处理。 |
 | `qzone.tickSec` / `qzone.chancePerTick` | `900` / `0.15` | 后台自动冒泡间隔(秒)与每次触发概率 |
 | `qzone.dailyQuota` | `5` | 每日自动发表上限（0=不限） |
 | `qzone.permission` | `1` | 动态可见权限 `ugc_right`：1=公开（默认）/4=好友/16=指定人/64=仅自己/128=黑名单（值随 NapCat/SnowLuma 版本） |

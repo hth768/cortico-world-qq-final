@@ -487,7 +487,8 @@ export class QQWorld implements World {
       return;
     }
     this.qzone = new QZonePoster({
-      cfg: this.config.receiveMode !== 'passive' ? { ...cfg, autoReplyComments: { ...cfg.autoReplyComments, enabled: false } } : cfg,
+      cfg,
+      allowsCommentReplies: () => this.config.receiveMode === 'passive',
       log: this.log,
       dataDir: this.dataDir,
       callApi: (action, params) => this.driver.callApi(action, params),
@@ -3629,7 +3630,7 @@ export class QQWorld implements World {
           case 'status': {
             const s = this.qzone.status();
             const posts = (s.lastPosts as Array<{ tid?: string; text: string }>).map((p) => `- tid=${p.tid ?? '?'}：${p.text}`).join('\n') || '（暂无）';
-            return `QQ空间动态：开启=${s.enabled}；今日自动 ${s.dailyCount}/${s.dailyQuota}；自动回评=${s.autoReply}（今日 ${s.replyDailyCount}）；最近动态：\n${posts}`;
+            return `QQ空间动态：开启=${s.enabled}；提醒 bot 发说说=${this.config.qzone.postReminderEnabled ? '开' : '关'}；今日自动 ${s.dailyCount}/${s.dailyQuota}；自动回评=${s.autoReply}（今日 ${s.replyDailyCount}）；最近动态：\n${posts}`;
           }
           default:
             return `未知 action：「${action}」（支持 post/delete/reply/feeds/status）。`;
