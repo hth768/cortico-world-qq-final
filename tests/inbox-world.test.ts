@@ -655,6 +655,139 @@ test('本地 QQ 收藏接受路径和 result=0，失败回退 base64 并清理�
   assert.ok(files[2].startsWith('base64://'));
 });
 
+test('合并转发里的图和视频按发言人和顺序送达，被动、主动查收和批量都保留附件', async t => {
+  const pixels = await sharp({create:{width:4,height:4,channels:3,background:'red'}}).png().toBuffer();
+  for (const mode of ['passive', 'active', 'batch']) {
+    const f = fixture(t, mode, { batchMaxMessages: 1, idleWakeMinutes: 0 });
+    const pngOnly = mode === 'active';
+    f.world.host.modelFacts.accepts = (mime: string) => !pngOnly || mime === 'image/png';
+    f.config.vision.videoEnabled = true;
+    const img = 'https://gchat.qpic.cn/a?x=1&y=2';
+    const video = 'https://grouptalk.c2c.qq.com/a.mp4';
+    const downloads: string[] = [];
+    f.world.fetchBytes = async (url: string, redirect: string) => {
+      assert.equal(redirect, 'error');
+      downloads.push(url);
+      return pixels;
+    };
+    f.world.driver.callApi = async (action: string, p: any) => {
+      assert.equal(action, 'get_file');
+      assert.equal(p.file_id, 'abc.mp4');
+      return { url: video };
+    };
+    f.world.videos = { saveAndExtractTimeline: async (url: string, _options: unknown, redirect: string) => {
+      assert.equal(redirect, 'error');
+      downloads.push(url);
+      return {file:'video-a.mp4',segments:[{index:0,startSec:0,endSec:8,frameBytes:pixels}]};
+    } };
+    f.world.driver.getForwardMessages = async () => [
+      {type:'node',data:{name:'甲',uin:'123',content:'前[CQ:image,url=https://gchat.qpic.cn/a?x=1&amp;y=2]后'}},
+      {sender:{nickname:'乙',user_id:456},message:[{type:'text',data:{text:'片段'}},{type:'video',data:{file:'abc.mp4'}}]},
+    ];
+    const delivered = Promise.withResolvers<any>();
+    const originalPush = f.world.host.pushEvent;
+    f.world.host.pushEvent = async (e: any, options: any) => {
+      const receipt = await originalPush(e, options);
+      if (e.type === 'qq.forward') delivered.resolve(e);
+      return receipt;
+    };
+    await f.deliver(message(441, {message:[{type:'forward',data:{id:'forward-441'}}]}));
+    let result;
+    if (mode === 'active') {
+      assert.deepEqual(downloads, []);
+      result = await f.call({action:'read',conversation:'group:12345'});
+      assert.equal(f.wakes().length, 0);
+    } else if (mode === 'batch') {
+      result = f.events[0];
+      assert.equal(f.wakes().length, 1);
+      assert.deepEqual(result.meta.videoFiles, ['video-a.mp4']);
+    } else result = await delivered.promise;
+    assert.deepEqual(downloads, [img, video]);
+    assert.match(result.text, /甲\(123\): 前\[图片 [^\]]+\].*后/);
+    assert.match(result.text, /乙\(456\): 片段\[视频 .*video-a\.mp4/);
+    assert.match(result.text, /00:00-00:08|0:00-0:08/);
+    assert.equal(result.blobs.length, 2);
+    assert.equal(result.blobs[0].mime, pngOnly ? 'image/png' : 'image/jpeg');
+    assert.equal(result.blobs[1].mime, 'image/png');
+    assert.equal((await sharp(result.blobs[0].bytes).metadata()).width, 4);
+    for (const part of result.blobs) assert.ok(result.text.includes(part.name));
+  }
+});
+
+test('内联转发视频经真实 FFmpeg 抽帧和提取 WAV，转写与画面同窗返回', { skip: !process.env.QQ_TEST_FFMPEG }, async t => {
+  const { spawnSync } = await import('node:child_process');
+  const { VideoStore } = await import('../src/video.ts');
+  const ffmpeg = process.env.QQ_TEST_FFMPEG!;
+  const generated = spawnSync(ffmpeg, ['-loglevel','error','-f','lavfi','-i','color=c=red:s=64x64:r=4:d=2',
+    '-f','lavfi','-i','sine=frequency=440:duration=2','-c:v','mpeg4','-c:a','aac','-f','matroska','pipe:1'], { windowsHide: true });
+  assert.equal(generated.status, 0, generated.stderr?.toString());
+  const f = fixture(t, 'active');
+  const cdn = 'https://grouptalk.c2c.qq.com/movie.mkv';
+  const asr = 'https://asr.example';
+  let transcriptions = 0;
+  t.mock.method(globalThis, 'fetch', async (url: string, options: RequestInit) => {
+    if (url === cdn && options.redirect === 'error') return new Response(generated.stdout);
+    if (url === asr + '/asr' && Buffer.from(options.body as Uint8Array).toString('ascii', 0, 4) === 'RIFF') {
+      transcriptions++;
+      return Response.json({ text: '这一段的声音' });
+    }
+    throw Error('unexpected URL or payload');
+  });
+  Object.assign(f.config.vision, { enabled: true, videoEnabled: true, videoAudioEnabled: true, videoMaxSegments: 1, videoSegmentSec: 2 });
+  f.config.asr.mode = 'local';
+  f.world.videos = new VideoStore(join(f.world.dataDir, 'videos'), [ffmpeg], f.world.log);
+  f.world.voiceRuntime = () => ({ transcribeUrl: asr, transcribeTimeout: 1000 });
+  f.world.vision = { describeImageBytes: async (b: Uint8Array) => (await sharp(b).metadata()).format === 'png' ? '红色画面' : null };
+  for (const [i, acceptsImage] of [true, false].entries()) {
+    f.world.host.modelFacts.accepts = (mime: string) => acceptsImage && mime === 'image/jpeg';
+    await f.deliver(message(301 + i, {message:[{type:'forward', data:{content:[
+      {content:[{type:'video',data:{url:cdn}}]},
+    ]}}]}));
+    const result = await f.call({action:'read', conversation:'group:12345'});
+    assert.match(result.text, /0:00-0:02\] 声音转写：这一段的声音/);
+    if (acceptsImage) {
+      assert.equal(result.blobs.length, 1);
+      assert.equal((await sharp(result.blobs[0].bytes).metadata()).format, 'jpeg');
+    } else {
+      assert.equal(result.blobs, undefined);
+      assert.match(result.text, /画面描述：红色画面/);
+    }
+  }
+  assert.equal(transcriptions, 2);
+  assert.equal(f.wakes().length, 0);
+});
+
+test('转发媒体按视觉开关降级；坏图和超额媒体不影响后续文字，关闭视频不下载', async t => {
+  const f = fixture(t);
+  const picture = await sharp({create:{width:2,height:2,channels:3,background:'blue'}}).png().toBuffer();
+  f.world.host.modelFacts.accepts = () => false;
+  f.config.vision.enabled = true;
+  f.config.vision.videoEnabled = false;
+  let calls = 0;
+  f.world.vision = { describeImageBytes: async (b: Uint8Array, mime: string) => {
+    assert.equal(mime, 'image/jpeg'); assert.ok(b.byteLength); return '蓝色方块';
+  } };
+  f.world.fetchBytes = async () => { calls++; return calls === 1 ? null : picture; };
+  f.world.driver.getForwardMessages = async () => [{content:[
+    {type:'image',data:{url:'http://127.0.0.1/hidden'}},
+    ...Array.from({length:7}, () => ({type:'image',data:{url:'https://gchat.qpic.cn/test'}})),
+    {type:'video',data:{url:'https://grouptalk.c2c.qq.com/test.mp4'}},
+    {type:'text',data:{text:'保留尾部'}},
+  ]}];
+  const read = async (id: number) => {
+    await f.deliver(message(id, {message:[{type:'forward',data:{id:'mixed'}}]}));
+    return f.call({action:'read', conversation:'group:12345'});
+  };
+  const result = await read(101);
+  assert.match(result.text, /未取得可用.*图片下载失败.*蓝色方块.*已达本卡片处理上限.*保留尾部/s);
+  assert.equal(result.blobs, undefined);
+  assert.equal(calls, 5);
+  f.config.vision.enabled = false;
+  const off = await read(102);
+  assert.doesNotMatch(off.text, /蓝色方块/);
+  assert.equal(calls, 5);
+});
+
 test('合并转发截断提供总数与省略提示', async (t) => {
   const f=fixture(t,'passive');
   f.world.driver.getForwardMessages=async()=>Object.assign([{sender:{user_id:23456,nickname:'用户'},message:[{type:'text',data:{text:'转发正文'}}]}],{total:25});

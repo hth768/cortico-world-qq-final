@@ -6,6 +6,8 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync, readdirSync, openSync, statSync, appendFileSync, unlinkSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { imageAttachments } from './image-attachments.ts';
+import sharp from 'sharp';
+import { forwardSegments, qqMediaUrl } from './forward-media.ts';
 import { downloadBytes } from './download.ts';
 import { randomBytes } from 'node:crypto';
 import { createConnection, isIP } from 'node:net';
@@ -83,7 +85,8 @@ const PLACEHOLDER_NICKNAME = 'QQ用户';
 
 /** 合并转发节点的渲染结果（对齐内置 qq 的 ForwardNode）。 */
 interface ForwardNode {
-  line: string;
+  speaker: string;
+  segments?: OneBotSegment[];
   body: string;
   named: boolean;
   time?: number;
@@ -141,7 +144,7 @@ export class QQWorld implements World {
   private config: QQWorldConfig = QQ_DEFAULTS;
   /** 由本扩展拉起的本地 ASR 侧车子进程（asr.mode=local 时）；detached，Cortico 退出后可能仍存活 */
   private asrSidecar: ChildProcess | null = null;
-  private host: WorldHost | null = null;
+  private host: (WorldHost & { isPaused?: () => boolean }) | null = null;
   private log: Logger = consoleLogger();
   private driver: OneBotDriver | null = null;
   private identity: QQIdentity | null = null;
@@ -1728,14 +1731,18 @@ export class QQWorld implements World {
     const originalText = text;
     this.log.info('HANDLE_IN kind=' + conv.kind + ' text=' + JSON.stringify(text).slice(0, 40));
     // 合并转发：异步展开内容作为补充事件（不阻塞主消息投递，对齐内置 lookupForward）
-    const fwdSeg = segs.find((s) => s.type === 'forward');
-    if (fwdSeg) {
-      const fwdId = String((fwdSeg as { data: { id: string } }).data.id ?? '');
-      if (fwdId) {
-        const forward = this.lookupForward(fwdId, conv, ev.message_id ?? '', manual, captureHost);
-        if (manual || captureHost) await forward;
-        else void forward.catch(() => this.log.warn('合并转发补充事件投递失败。'));
-      }
+    const cards = segs.filter(s => s.type === 'forward');
+    if (cards.length) {
+      const expand = async () => {
+        for (const [i, card] of cards.entries()) {
+          const id = String(card.data.id ?? '');
+          if (id || Array.isArray(card.data.content)) {
+            await this.lookupForward(id, conv, ev.message_id ?? '', manual, captureHost, card.data.content, i);
+          }
+        }
+      };
+      if (manual || captureHost) await expand();
+      else void expand().catch(() => this.log.warn('合并转发补充事件投递失败。'));
     }
     // 纯表情消息（无文字）：face 段无 url 无法收藏但仍需进入处理链（避免静默丢弃）；
     // sticker/image 段会在下方循环里判定是否收藏。
@@ -1789,57 +1796,7 @@ export class QQWorld implements World {
       } else if (s.type === 'video') {
         if (!this.config.vision.videoEnabled || !this.videos) continue;
         const url = [s.data.url, s.data.file].find((v) => typeof v === 'string' && isPublicFileUrl(v));
-        if (!url) {
-          text += '\n[视频未处理：协议端未提供可用的公开下载地址]';
-          continue;
-        }
-        const result = await this.videos.saveAndExtractTimeline(url, {
-          intervalSec: this.config.vision.videoFrameIntervalSec,
-          segmentSec: this.config.vision.videoSegmentSec,
-          maxFrames: this.config.vision.videoMaxFrames,
-          maxSegments: this.config.vision.videoMaxSegments,
-          audio: this.config.vision.videoAudioEnabled && this.config.asr.mode !== 'off',
-        });
-        if (!result) {
-          text += '\n[视频下载失败：请检查下载地址有效期、网络及大小上限]';
-          this.log.warn('收到视频但下载或保存失败');
-          continue;
-        }
-        videoFiles.push(result.file);
-        if (text) text += '\n';
-        text += `[视频文件:${result.file}]`;
-        if (!result.segments.length) text += '\n[视频已保存但未能提取画面或声音，请检查 ffmpeg 配置及视频格式]';
-        const mainCanSee = host.modelFacts.accepts('image/png');
-        const timelineLines: string[] = [];
-        const runtimeVoice = result.segments.some((seg) => seg.audioBytes) ? this.voiceRuntime() : null;
-        for (const segment of result.segments) {
-          const range = `${videoTime(segment.startSec)}-${videoTime(segment.endSec)}`;
-          let transcript = '';
-          if (runtimeVoice && segment.audioBytes) {
-            transcript = (await transcribeAudioBytes(segment.audioBytes, runtimeVoice)) || '';
-          }
-          let visual = '';
-          if (segment.frameBytes && mainCanSee) {
-            blobs.push({
-              bytes: segment.frameBytes,
-              mime: 'image/png',
-              name: `qq-video-${segment.index}`,
-              fallbackText: `[视频画面 ${range}]`,
-            });
-            visual = '画面已作为附件提供';
-          } else if (segment.frameBytes && this.config.vision.enabled && !this.host?.isPaused?.()) {
-            try {
-              const desc = await this.vision.describeImageBytes(segment.frameBytes, 'image/png');
-              visual = desc ? `画面描述：${this.cleanVideoDescription(desc)}` : '';
-            } catch (e) {
-              this.log.warn('视频辅助视觉失败', { err: String(e), file: result.file, segment: segment.index });
-            }
-          }
-          if (transcript || visual) {
-            timelineLines.push(`[视频片段 ${result.file} ${range}]${transcript ? ` 声音转写：${this.cleanVideoDescription(transcript)}` : ''}${visual ? ` ${visual}` : ''}`);
-          }
-        }
-        if (timelineLines.length) text += `\n${timelineLines.join('\n')}`;
+        text += '\n' + (url ? await this.renderVideo(url, host, blobs, videoFiles) : '[视频未处理：协议端未提供可用的公开下载地址]');
       } else if (s.type === 'sticker' && (s.data as { url?: string }).url) {
         // 真实表情包段（type=sticker）必须在顶层处理，不能塞进 image 分支里。
         if (this.config.sticker.enabled && this.stickers) {
@@ -2218,6 +2175,61 @@ export class QQWorld implements World {
     return { kind: m[1] as 'group' | 'private', id: Number(m[2]) };
   }
 
+  private async renderVideo(url: string, host: WorldHost, blobs: BlobInput[], videoFiles: string[], forwardLabel?: string, budget?: { bytes: number }): Promise<string> {
+    if (!this.videos) return '[视频]';
+    const result = await this.videos.saveAndExtractTimeline(url, {
+      intervalSec: this.config.vision.videoFrameIntervalSec,
+      segmentSec: this.config.vision.videoSegmentSec,
+      maxFrames: this.config.vision.videoMaxFrames,
+      maxSegments: this.config.vision.videoMaxSegments,
+      audio: this.config.vision.videoAudioEnabled && this.config.asr.mode !== 'off',
+    }, forwardLabel ? 'error' : 'follow');
+    if (!result) {
+      this.log.warn('收到视频但下载或保存失败');
+      return '[视频下载失败：请检查下载地址有效期、网络及大小上限]';
+    }
+    videoFiles.push(result.file);
+    let text = `[视频文件:${result.file}]`;
+    if (!result.segments.length) text += '\n[视频已保存但未能提取画面或声音，请检查 ffmpeg 配置及视频格式]';
+    const nativePng = host.modelFacts.accepts('image/png');
+    const useJpeg = !nativePng && !!forwardLabel && host.modelFacts.accepts('image/jpeg');
+    const timelineLines: string[] = [];
+    const runtimeVoice = result.segments.some((seg) => seg.audioBytes) ? this.voiceRuntime() : null;
+    for (const segment of result.segments) {
+      const range = `${videoTime(segment.startSec)}-${videoTime(segment.endSec)}`;
+      let transcript = '';
+      if (runtimeVoice && segment.audioBytes) {
+        transcript = (await transcribeAudioBytes(segment.audioBytes, runtimeVoice)) || '';
+      }
+      let visual = '';
+      if (segment.frameBytes && (nativePng || useJpeg)) {
+        const bytes = useJpeg ? await sharp(segment.frameBytes).jpeg().toBuffer() : segment.frameBytes;
+        if (budget && bytes.byteLength > budget.bytes) {
+          visual = '画面超过本卡片附件大小上限';
+        } else {
+          if (budget) budget.bytes -= bytes.byteLength;
+          const name = `${forwardLabel || 'qq-video'}-${segment.index}`;
+          blobs.push({ bytes, mime: useJpeg ? 'image/jpeg' : 'image/png', name,
+            fallbackText: `[${forwardLabel ? forwardLabel + ' ' : ''}视频画面 ${range}]` });
+          visual = forwardLabel ? `见附件 ${name}` : '画面已作为附件提供';
+        }
+      } else if (segment.frameBytes && this.config.vision.enabled && !this.host?.isPaused?.()) {
+        try {
+          const desc = await this.vision.describeImageBytes(segment.frameBytes, 'image/png');
+          visual = desc ? `画面描述：${this.cleanVideoDescription(desc)}` : '';
+        } catch (e) {
+          this.log.warn('视频辅助视觉失败', { err: String(e), file: result.file, segment: segment.index });
+        }
+      }
+      if (transcript || visual) {
+        timelineLines.push(`[视频片段 ${result.file} ${range}]${transcript ? ` 声音转写：${this.cleanVideoDescription(transcript)}` : ''}${visual ? ` ${visual}` : ''}`);
+      }
+    }
+    if (timelineLines.length) text += `\n${timelineLines.join('\n')}`;
+    else if (forwardLabel && result.segments.length) text += '\n[未取得可读的视频画面或声音转写]';
+    return text;
+  }
+
   /** 合并转发节点渲染结果（对齐内置 qq 的 ForwardNode）。 */
   private renderForwardNode(value: unknown): ForwardNode {
     const outer = value !== null && typeof value === 'object' ? (value as Record<string, unknown>) : {};
@@ -2227,11 +2239,11 @@ export class QQWorld implements World {
     const n = outer.type === 'node' && data !== null && typeof data === 'object' ? (data as Record<string, unknown>) : outer;
     const sender =
       n.sender !== null && typeof n.sender === 'object' ? (n.sender as Record<string, unknown>) : {};
-    const uidValue = sender.user_id ?? n.user_id;
+    const uidValue = sender.user_id ?? n.user_id ?? n.uin;
     const uid =
       typeof uidValue === 'string' || typeof uidValue === 'number' ? uidValue : undefined;
     const isSelf = uid !== undefined && this.identity !== null && String(uid) === String(this.identity.selfId);
-    const nicknameValue = sender.nickname ?? sender.card ?? n.nickname;
+    const nicknameValue = sender.nickname ?? sender.card ?? n.nickname ?? n.name;
     const nickname =
       typeof nicknameValue === 'string' && nicknameValue && nicknameValue !== PLACEHOLDER_NICKNAME
         ? nicknameValue
@@ -2253,15 +2265,11 @@ export class QQWorld implements World {
     }
     // 正文兼容三种来源：NapCat 用 content，标准节点用 message（段数组或字符串），退化用 raw_message。
     const raw = n.content ?? n.message ?? n.raw_message;
-    const body =
-      typeof raw === 'string'
-        ? raw
-        : Array.isArray(raw)
-          ? renderSegmentsPlain(raw as OneBotSegment[])
-          : '';
+    const segments = forwardSegments(raw);
     return {
-      line: `${name}${uid !== undefined ? `(${uid})` : ''}: ${body}`,
-      body,
+      speaker: `${name}${uid !== undefined ? `(${uid})` : ''}`,
+      body: renderSegmentsPlain(segments),
+      segments,
       named: isSelf || nickname !== undefined,
       time: n.time != null ? Number(n.time) : undefined,
       userId: uid !== undefined ? String(uid) : undefined,
@@ -2278,22 +2286,96 @@ export class QQWorld implements World {
     return ids.size === 1 && !ids.has(undefined);
   }
 
+  private async renderForwardMedia(
+    seg: Extract<OneBotSegment, { type: 'image' | 'sticker' | 'video' }>, label: string, host: WorldHost,
+    blobs: BlobInput[], files: string[], budget: { images: number; videos: number; bytes: number },
+  ): Promise<string> {
+    const video = seg.type === 'video';
+    const kind = video ? '视频' : '图片';
+    const marker = `[${kind} ${label}]`;
+    let mime: 'image/jpeg' | 'image/png' | undefined;
+    if (!video && this.config.deliverImageAttachments) {
+      if (host.modelFacts.accepts('image/jpeg')) mime = 'image/jpeg';
+      else if (host.modelFacts.accepts('image/png')) mime = 'image/png';
+    }
+    if (video && (!this.config.vision.videoEnabled || !this.videos)) return marker;
+    if (!video && !mime && (!this.config.vision.enabled || this.host?.isPaused?.())) return marker;
+    const key = video ? 'videos' : 'images';
+    if (budget[key] <= 0) return marker + '（已达本卡片处理上限）';
+    budget[key]--;
+    try {
+      let url = qqMediaUrl(seg.data.url) ?? qqMediaUrl(seg.data.file);
+      if (!url) {
+        // Only pass opaque protocol IDs, never node-provided paths or URLs, to the adapter.
+        const data = seg.data as { file_id?: unknown; file?: unknown };
+        const id = [data.file_id, data.file].find(v => typeof v === 'string' && /^[\w{}.\-]{1,512}$/.test(v) && !v.includes('..'));
+        if (id && this.driver) {
+          const result = await this.driver.callApi<{ url?: string }>(video ? 'get_file' : 'get_image', { file: id, file_id: id });
+          url = qqMediaUrl(result?.url);
+        }
+      }
+      if (!url) return marker + '（未取得可用的 QQ 媒体地址）';
+      if (video) return marker + (await this.renderVideo(url, host, blobs, files, label, budget));
+      const bytes = await this.fetchBytes(url, 'error');
+      if (!bytes) return marker + '（图片下载失败）';
+      const parts = await imageAttachments(bytes, label, mime);
+      if (mime) {
+        const size = parts.reduce((sum, part) => sum + part.bytes.byteLength, 0);
+        if (size > budget.bytes) return marker + '（超出本卡片附件大小上限）';
+        budget.bytes -= size;
+        for (const part of parts) blobs.push({ ...part, fallbackText: marker + part.fallbackText });
+        return marker + `（附图 ${parts[0].name}${parts.length > 1 ? ` 起，共 ${parts.length} 幅，按从上到下顺序` : ''}）`;
+      }
+      const descriptions: string[] = [];
+      for (const part of parts) {
+        const desc = await this.vision.describeImageBytes(part.bytes, part.mime);
+        descriptions.push(desc ? this.cleanVideoDescription(desc) : '未取得描述');
+      }
+      return marker + ' ' + descriptions.join(' / ');
+    } catch {
+      return marker + `（${kind}读取失败）`;
+    }
+  }
+
   /** 展开合并转发消息并作为补充事件投递（对齐内置 qq 的 lookupForward）。 */
-  private async lookupForward(resId: string, conv: Conv, ofMessageId: number | string, manual = false, captureHost?: WorldHost): Promise<void> {
+  private async lookupForward(resId: string, conv: Conv, ofMessageId: number | string, manual = false, captureHost?: WorldHost, inline?: unknown[], cardIndex = 0): Promise<void> {
     const driver = this.driver;
     const host = captureHost ?? (this.host ? this.deliveryHost(manual) : null);
     if (!driver || !host) return;
-    await driver
-      .getForwardMessages(resId, this.config.forwardExpandLimit)
-      .then(async (nodes) => {
-        if (!this.host) return;
+    const account = this.identity?.selfId;
+    const mode = this.config.receiveMode;
+    const current = () => !this.stopped && this.host && this.driver === driver && this.identity?.selfId === account
+      && this.config.receiveMode === mode && this.isListened(conv.kind, conv.id);
+    const limit = this.config.forwardExpandLimit;
+    const fetchNodes = resId ? driver.getForwardMessages(resId, limit) : Promise.resolve([]);
+    await fetchNodes.then(async (remote) => {
+        if (!current()) return;
+        const nodes: unknown[] & { total?: number } = !remote.length && Array.isArray(inline)
+          ? Object.assign(inline.slice(0, limit), { total: inline.length }) : remote;
         const total = nodes.total ?? nodes.length;
         const omitted = Math.max(0, total - nodes.length);
         const rendered = nodes.map((n) => this.renderForwardNode(n));
+        const blobs: BlobInput[] = [];
+        const videoFiles: string[] = [];
+        const budget = { images: 6, videos: 2, bytes: 16 * 1024 * 1024 };
+        for (const [index, node] of rendered.entries()) {
+          if (!node.segments?.some(s => s.type === 'image' || s.type === 'sticker' || s.type === 'video')) continue;
+          const parts: string[] = [];
+          let media = 0;
+          for (const seg of node.segments) {
+            if (seg.type === 'image' || seg.type === 'sticker' || seg.type === 'video') {
+              if (!current()) return;
+              const label = `qq-forward-${ofMessageId}${cardIndex ? `-card${cardIndex + 1}` : ''}-${index + 1}-${++media}`;
+              parts.push(await this.renderForwardMedia(seg, label, host, blobs, videoFiles, budget));
+            } else parts.push(renderSegmentsPlain([seg]));
+          }
+          node.body = parts.join('');
+        }
+        if (!current()) return;
         // 合并转发自身节点塌缩补回（NapCat 常把"你转发的内容"单独成段但省略身份，需补全为"你"）
         if (this.identity && !rendered.some((n) => n.userId != null && Number(n.userId) === this.identity!.selfId)) {
           rendered.unshift({
-            line: `你(${this.identity.selfId}): （你在转发里发的内容）`,
+            speaker: `你(${this.identity.selfId})`,
             body: '（你在转发里发的内容）',
             named: true,
             userId: String(this.identity.selfId),
@@ -2303,7 +2385,7 @@ export class QQWorld implements World {
         const src = this.identity
           ? inferForwardSource(rendered, this.identity, conv.kind, conv.id)
           : null;
-        const body = rendered.length ? rendered.map((n) => n.line).join('\n') : '(转发记录是空的)';
+        const body = rendered.length ? rendered.map((n) => `${n.speaker}: ${n.body}`).join('\n') : '(转发记录是空的)';
         const headerBase = collapsed
           ? `[系统] #${ofMessageId} 引用的转发消息展开如下（里面的发言人身份没能取到，可能是多个人在说话）`
           : `[系统] #${ofMessageId} 引用的转发消息展开如下`;
@@ -2315,12 +2397,14 @@ export class QQWorld implements World {
           source: SOURCE,
           text: `${header}${omitted ? `（共 ${total} 条，已展开 ${nodes.length} 条，另有 ${omitted} 条未展开）` : ''}\n${body}`,
           senderKey: conv.address,
-          meta: { conv: conv.address, forward_id: resId, forward_source: src?.source ?? null, total, expanded: nodes.length, truncated: omitted > 0 },
+          meta: { conv: conv.address, forward_id: resId, forward_source: src?.source ?? null, total, expanded: nodes.length, truncated: omitted > 0,
+            ...(videoFiles.length ? { videoFiles, videoFile: videoFiles[0] } : {}) },
+          ...(blobs.length ? { blobs } : {}),
         });
       })
       .catch(async (err) => {
         this.log.warn('展开合并转发失败', { err: String(err), resId });
-        if (!this.host) return;
+        if (!current()) return;
         await host.pushEvent({
           type: 'qq.forward',
           origin: 'external',
@@ -4515,9 +4599,9 @@ export class QQWorld implements World {
   }
 
   // ---- 工具：抓取与解码 ----
-  private async fetchBytes(url: string): Promise<Uint8Array | null> {
+  private async fetchBytes(url: string, redirect: RequestRedirect = 'follow'): Promise<Uint8Array | null> {
     if (!isPublicFileUrl(url)) return null;
-    return downloadBytes(url, 8 * 1024 * 1024, 20_000);
+    return downloadBytes(url, 8 * 1024 * 1024, 20_000, redirect);
   }
 
   /** 从文件消息段/群文件通知中解析协议端提供的公开下载地址。绝不接受 file:// 或本机路径。 */

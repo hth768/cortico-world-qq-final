@@ -11,7 +11,7 @@ export type OneBotSegment =
   | { type: 'video'; data: { file: string; url?: string } }
   | { type: 'file'; data: { file: string; url?: string; name?: string } }
   | { type: 'reply'; data: { id: string } }
-  | { type: 'forward'; data: { id: string } }
+  | { type: 'forward'; data: { id?: string; content?: unknown[] } }
   | { type: 'json'; data: { data: string } }
   | { type: 'xml'; data: { data: string } };
 

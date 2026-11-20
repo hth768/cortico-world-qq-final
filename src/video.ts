@@ -8,6 +8,8 @@ const DEFAULT_MAX_BYTES = 64 * 1024 * 1024;
 const DEFAULT_TIMEOUT_MS = 30_000;
 const FRAME_SIZE = 320;
 const VIDEO_EXTENSIONS = ['.mp4', '.m4v', '.mov', '.webm', '.mkv', '.avi', '.flv', '.ts', '.3gp'];
+// Inputs are downloaded media files; the decoder only needs local, self-contained containers.
+const VIDEO_INPUT = ['-protocol_whitelist', 'file', '-format_whitelist', 'mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,flv,mpegts,mpeg,ogg,asf'];
 
 export interface VideoProcessResult {
   file: string;
@@ -90,8 +92,8 @@ export class VideoStore {
   }
 
   /** 按固定时间窗同时抽画面和音频，供一次性构造视频时间轴事件。 */
-  async saveAndExtractTimeline(url: string, options: VideoTimelineOptions): Promise<VideoTimelineResult | null> {
-    const bytes = await this.fetchBytes(url);
+  async saveAndExtractTimeline(url: string, options: VideoTimelineOptions, redirect: RequestRedirect = 'follow'): Promise<VideoTimelineResult | null> {
+    const bytes = await this.fetchBytes(url, redirect);
     if (!bytes) return null;
     const hash = createHash('sha256').update(bytes).digest('hex');
     const file = `video-${hash.slice(0, 16)}${this.extOf(url, bytes)}`;
@@ -121,12 +123,12 @@ export class VideoStore {
     return { file, bytes: bytes.byteLength, durationSec: duration, segments };
   }
 
-  private async fetchBytes(url: string): Promise<Uint8Array | null> {
+  private async fetchBytes(url: string, redirect: RequestRedirect = 'follow'): Promise<Uint8Array | null> {
     if (!/^https?:\/\//i.test(url)) return null;
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), this.timeoutMs);
     try {
-      const res = await fetch(url, { signal: ctrl.signal });
+      const res = await fetch(url, { signal: ctrl.signal, redirect });
       if (!res.ok) return null;
       const length = Number(res.headers.get('content-length') ?? '');
       if (Number.isFinite(length) && length > this.maxBytes) return null;
@@ -179,7 +181,7 @@ export class VideoStore {
         let proc: ReturnType<typeof spawn>;
         try {
           proc = spawn(candidate, [
-            '-v', 'error', '-show_entries', 'format=duration',
+            '-v', 'error', ...VIDEO_INPUT, '-show_entries', 'format=duration',
             '-of', 'default=noprint_wrappers=1:nokey=1', filePath,
           ], { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
         } catch {
@@ -216,7 +218,7 @@ export class VideoStore {
       `tile=${columns}x${rows}:padding=4:margin=4`,
     ].join(',');
     const args = [
-      '-hide_banner', '-loglevel', 'error', '-ss', this.formatSeconds(startSec), '-i', filePath, '-an',
+      '-hide_banner', '-loglevel', 'error', ...VIDEO_INPUT, '-ss', this.formatSeconds(startSec), '-i', filePath, '-an',
       '-vf', filter, '-frames:v', '1', '-f', 'image2pipe', '-vcodec', 'png', 'pipe:1',
     ];
     const candidates = this.ffmpegCandidates.length ? this.ffmpegCandidates : ['ffmpeg'];
@@ -225,7 +227,7 @@ export class VideoStore {
 
   private extractSegmentAudio(filePath: string, startSec: number, durationSec: number): Promise<Uint8Array | null> {
     const args = [
-      '-hide_banner', '-loglevel', 'error', '-ss', this.formatSeconds(startSec), '-i', filePath,
+      '-hide_banner', '-loglevel', 'error', ...VIDEO_INPUT, '-ss', this.formatSeconds(startSec), '-i', filePath,
       '-t', this.formatSeconds(durationSec), '-vn',
       '-ac', '1', '-ar', '16000', '-f', 'wav', 'pipe:1',
     ];
@@ -250,7 +252,7 @@ export class VideoStore {
       `tile=${columns}x${rows}:padding=4:margin=4`,
     ].join(',');
     const args = [
-      '-hide_banner', '-loglevel', 'error', '-i', filePath,
+      '-hide_banner', '-loglevel', 'error', ...VIDEO_INPUT, '-i', filePath,
       '-vf', filter, '-frames:v', '1', '-f', 'image2pipe', '-vcodec', 'png', 'pipe:1',
     ];
     const candidates = this.ffmpegCandidates.length ? this.ffmpegCandidates : ['ffmpeg'];
