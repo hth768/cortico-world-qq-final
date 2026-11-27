@@ -3637,6 +3637,7 @@ export class QQWorld implements World {
       },
     };
 
+    const publicFeedEnabled = this.config.qzone.publicFeedEnabled;
     const qzoneTool: ToolDef = {
       name: 'qq_qzone',
       tags: ['speak', 'read'],
@@ -3647,17 +3648,19 @@ export class QQWorld implements World {
         'delete=删除一条动态（tid）；reply=对一条动态发表评论（NapCat/SnowLuma 仅支持对整个动态评论，tid+content，comment_id 可不填；回复某条评论时在 content 里 @对方昵称 即可）；' +
         'detail=查看一条动态的详情与全部评论（tid，uin=动态作者的QQ号，来自 feeds 返回）；' +
         'feeds=查看好友动态列表（num）；status=查看发布器状态（开关/配额/最近动态 tid）。' +
-        '空友爱看用 public_capabilities 查询账号入口，public_feeds 浏览推荐，public_detail 阅读动态和首批评论，public_comments 续读评论。用 public_like 点赞、public_upvote 推、public_forward 转发到自己空间。' +
+        (publicFeedEnabled ? '空友爱看用 public_capabilities 查询账号入口，public_feeds 浏览推荐，public_detail 阅读动态和首批评论，public_comments 续读评论。用 public_like 点赞、public_upvote 推、public_forward 转发到自己空间。' : '') +
         'content 必须由你（主模型）显式给出：按"最近聊天 + 真实看法"以第一人称写，自然有梗，1-3 句；' +
         '不要空泛、不要"我帮你记下了"这类托管语气。',
       parameters: {
         type: 'object',
         properties: {
-          action: { type: 'string', enum: ['post', 'delete', 'reply', 'detail', 'feeds', 'status', ...publicActions], description: '选择空间动作。public_ 开头的动作用于空友爱看。' },
-          feed_ref: { type: 'string', description: '空友爱看动态引用，使用 public_feeds 返回的 feed_ref。查看详情、续读评论、点赞、推、转发均须提供。' },
-          cursor: { type: 'string', description: 'public_feeds 首次省略，翻页传上次返回的 next_cursor。public_comments 使用同一条动态详情或评论页返回的 next_cursor。' },
-          enable: { type: 'boolean', description: 'public_like 或 public_upvote 默认 true，传 false 取消对应操作。' },
-          reason: { type: 'string', description: 'public_forward 转发到自己空间时的可选附言。' },
+          action: { type: 'string', enum: ['post', 'delete', 'reply', 'detail', 'feeds', 'status', ...(publicFeedEnabled ? publicActions : [])], description: publicFeedEnabled ? '选择空间动作。public_ 开头的动作用于空友爱看。' : '选择空间动作。' },
+          ...(publicFeedEnabled ? {
+            feed_ref: { type: 'string', description: '空友爱看动态引用，使用 public_feeds 返回的 feed_ref。查看详情、续读评论、点赞、推、转发均须提供。' },
+            cursor: { type: 'string', description: 'public_feeds 首次省略，翻页传上次返回的 next_cursor。public_comments 使用同一条动态详情或评论页返回的 next_cursor。' },
+            enable: { type: 'boolean', description: 'public_like 或 public_upvote 默认 true，传 false 取消对应操作。' },
+            reason: { type: 'string', description: 'public_forward 转发到自己空间时的可选附言。' },
+          } : {}),
           content: { type: 'string', description: '【post】动态正文（必填）：以第一人称写，结合最近聊天与记忆发表真实看法/吐槽/简介/心情。' },
           topic: { type: 'string', description: '可选方向提示，如"吐槽最近的天气""介绍一下小明"。' },
           images: { type: 'array', items: { type: 'string' }, description: '【post】附图数组：公开 HTTP(S)、base64://、data:image/...;base64 或 [图片:文件名] / [表情包:文件名]。内联合计最多 8 MiB，不接受任意路径；[] 表示不配图。' },
@@ -3673,7 +3676,14 @@ export class QQWorld implements World {
         if (!this.qzone) return 'QQ空间动态未启用（先在控制台开 worlds.qqbot.qzone.enabled 并重启）。';
         const action = String(args.action ?? '');
         const publicAction = publicActions.find(value => value === action);
-        if (publicAction) return this.qzone.publicFeed.run(publicAction, args);
+        if (publicAction) {
+          const disabled = '「允许 AI 浏览空友爱看」已关闭。';
+          if (!this.config.qzone.publicFeedEnabled) return disabled;
+          const result = await this.qzone.publicFeed.run(publicAction, args);
+          // 请求在途时也可能关闭浏览，已发出的写操作仍须报告执行结果。
+          const read = ['public_feeds', 'public_detail', 'public_comments', 'public_capabilities'].includes(publicAction);
+          return read && !this.config.qzone.publicFeedEnabled ? disabled : result;
+        }
         switch (action) {
           case 'post': {
             const r = await this.qzone.post({
@@ -3722,7 +3732,7 @@ export class QQWorld implements World {
           case 'status': {
             const s = this.qzone.status();
             const posts = (s.lastPosts as Array<{ tid?: string; text: string }>).map((p) => `- tid=${p.tid ?? '?'}：${p.text}`).join('\n') || '（暂无）';
-            return `QQ空间动态：开启=${s.enabled}；提醒 bot 发说说=${this.config.qzone.postReminderEnabled ? '开' : '关'}；今日自动 ${s.dailyCount}/${s.dailyQuota}；自动回评=${s.autoReply}（今日 ${s.replyDailyCount}）；最近动态：\n${posts}`;
+            return `QQ空间动态：开启=${s.enabled}；提醒 bot 发说说=${this.config.qzone.postReminderEnabled ? '开' : '关'}；空友爱看=${this.config.qzone.publicFeedEnabled ? '开' : '关'}；今日自动 ${s.dailyCount}/${s.dailyQuota}；自动回评=${s.autoReply}（今日 ${s.replyDailyCount}）；最近动态：\n${posts}`;
           }
           default:
             return `未知空间动作「${action}」，请使用 action 列表中的值。`;
@@ -4548,7 +4558,8 @@ export class QQWorld implements World {
     const nowStr = this.nowText();
     const festivalLine = this.festivalLine();
     const qzoneLine = this.qzone
-      ? '已开启 QQ 空间动态能力：你可以用 qq_qzone(action=post) 以第一人称发一条动态（说说），按最近聊天与记忆发表对某人/某事的真实看法、吐槽、安利或简介，可附图；qq_qzone(action=delete) 删除动态；qq_qzone(action=reply) 回复评论；qq_qzone(action=feeds) 看好友动态；qq_qzone(action=status) 看状态。浏览空友爱看用 public_feeds，选取返回的 feed_ref 后可以读详情、看评论、点赞、推或转发到自己的空间。'
+      ? '已开启 QQ 空间动态能力：你可以用 qq_qzone(action=post) 以第一人称发一条动态（说说），按最近聊天与记忆发表对某人/某事的真实看法、吐槽、安利或简介，可附图；qq_qzone(action=delete) 删除动态；qq_qzone(action=reply) 回复评论；qq_qzone(action=feeds) 看好友动态；qq_qzone(action=status) 看状态。' +
+        (this.config.qzone.publicFeedEnabled ? '浏览空友爱看用 public_feeds，选取返回的 feed_ref 后可以读详情、看评论、点赞、推或转发到自己的空间。' : '')
       : 'QQ 空间动态未开启（如需请在控制台开 worlds.qqbot.qzone.enabled 并重启）。';
     const gs = this.config.groupSpeak;
     const groupSpeakLine = gs.enabled

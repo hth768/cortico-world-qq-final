@@ -23,6 +23,7 @@ export interface QZoneConfig {
   enabled: boolean;
   /** 提醒主模型发说说；只控制后台发帖提醒。 */
   postReminderEnabled: boolean;
+  publicFeedEnabled: boolean;
   /** 自动冒泡：每 tick 概率发一条动态。 */
   tickSec: number;
   /** 每个 tick 自动发动态的概率（0~1）。 */

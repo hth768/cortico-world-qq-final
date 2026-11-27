@@ -453,6 +453,43 @@ test('跨天查收与聚合私聊：正文显示每条原消息的 ISO 时间及
   assert.match(p.events[0].text,/2026-11-06T23:59:59\.000\+08:00[\s\S]+2026-11-07T00:00:00\.000\+08:00/);
 });
 
+test('空友爱看开关热生效，已注册工具与在途读取遵守当前设置', async t => {
+  const f = fixture(t, 'active', { qzone: { enabled: true } });
+  f.world.initQzone();
+  const key = 'worlds.qqbot.qzone.publicFeedEnabled';
+  const panel = await f.world.invoke('qzone', 'config', ['world:qqbot', 'worlds.qqbot.qzone.', false]);
+  assert.equal(panel.values[key], true, '旧配置升级后沿用已有浏览行为');
+  assert.ok(panel.properties.some((p: any) => p.key === key && p.type === 'boolean' && p.xHot));
+  const getTool = () => f.world.tools().find((v: any) => v.name === 'qq_qzone');
+  const original = getTool();
+  const actions = original.parameters.properties.action.enum.filter((a: string) => a.startsWith('public_'));
+  assert.ok(actions.includes('public_forward'));
+  const calls: string[] = [];
+  let finishRead!: (result: unknown) => void;
+  f.world.driver.callApi = async (name: string) => {
+    calls.push(name);
+    if (name === 'get_qzone_public_feeds') return new Promise(resolve => { finishRead = resolve; });
+    if (name === 'get_qzone_feeds') return { feeds: [] };
+    if (name === 'get_qzone_public_capabilities') return { enabled: true };
+    throw new Error(name);
+  };
+  const pending = original.handler({ action: 'public_feeds' }, {});
+  f.config.qzone.publicFeedEnabled = false;
+  finishRead({ feeds: [{ text: '在途推荐正文' }] });
+  assert.match(await pending, /已关闭。$/);
+  const off = getTool();
+  assert.doesNotMatch(JSON.stringify(off.parameters), /public_|feed_ref/);
+  assert.doesNotMatch(f.world.envPromptVars()['qq.qzone'], /public_feeds/);
+  for (const action of actions) assert.match(await original.handler({ action }, {}), /已关闭/);
+  assert.match(await off.handler({ action: 'status' }, {}), /空友爱看=关/);
+  assert.match(await off.handler({ action: 'feeds' }, {}), /空间动态资料/);
+  assert.deepEqual(calls, ['get_qzone_public_feeds', 'get_qzone_feeds']);
+  f.config.qzone.publicFeedEnabled = true;
+  assert.ok(getTool().parameters.properties.action.enum.includes('public_feeds'));
+  assert.match(f.world.envPromptVars()['qq.qzone'], /public_feeds/);
+  assert.match(await original.handler({ action: 'public_capabilities' }, {}), /"enabled":true/);
+});
+
 test('空友爱看在空间工具内浏览和翻页，以原始动态点赞、推和转发', async t => {
   const f = fixture(t, 'active', { qzone: { ...QQ_DEFAULTS.qzone, enabled: true } });
   const first = { cell_common: { union_id: { feed_id: 'a' } }, cell_feed_transfer: 'opaque',
