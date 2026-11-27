@@ -51,8 +51,8 @@ const TOOL_SUMMARIES: Record<string, DescribeText> = {
     en: 'Proactive-speaking scheduler: check status or fire one manually.',
   },
   qq_qzone: {
-    zh: 'QQ 空间动态:发(post)/删(delete)/回评论(reply)/列动态(feeds)/看状态(status)。',
-    en: 'QQ Zone: post / delete / reply to comment / list feeds / show status.',
+    zh: 'QQ 空间说说与好友动态。支持浏览空友爱看、看评论、点赞、推和转发到自己空间。',
+    en: 'Manage QQ Zone posts and browse friends’ feeds. Read public recommendations and comments, like, upvote, or repost to your own Zone.',
   },
   qq_poke: {
     zh: '戳一戳某个人(群内或私聊)。',

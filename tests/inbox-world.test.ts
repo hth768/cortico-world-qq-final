@@ -453,6 +453,75 @@ test('跨天查收与聚合私聊：正文显示每条原消息的 ISO 时间及
   assert.match(p.events[0].text,/2026-11-06T23:59:59\.000\+08:00[\s\S]+2026-11-07T00:00:00\.000\+08:00/);
 });
 
+test('空友爱看在空间工具内浏览和翻页，以原始动态点赞、推和转发', async t => {
+  const f = fixture(t, 'active', { qzone: { ...QQ_DEFAULTS.qzone, enabled: true } });
+  const first = { cell_common: { union_id: { feed_id: 'a' } }, cell_feed_transfer: 'opaque',
+    cell_user_info: { user: { nick: '空友' } }, cell_text: { content: [{ text: '春天' }, { text: '来了' }] } };
+  const second = { cell_summary: { summary: '第二页' } };
+  const calls: Array<{ name: string; params: any }> = [];
+  f.world.driver.callApi = async (name: string, params: any) => {
+    calls.push({ name, params });
+    switch (name) {
+      case 'get_qzone_public_capabilities': return { entrance: true };
+      case 'get_qzone_public_feeds': return params.cursor
+        ? { feeds: [second], has_more: false }
+        : { feeds: [first], has_more: true, next_cursor: 'opaque-list' };
+      case 'get_qzone_public_feed_detail': return { feed: { feed: { ...first, cell_comment: {
+        comments: [{ user: { nick: '小明' }, content: [{ content: '好看' }] }],
+      } } }, has_more: true, attach_info: 'opaque-comments' };
+      case 'get_qzone_public_comments': return { comments: [{ content: '下一条评论' }], has_more: false };
+      case 'set_qzone_public_like':
+      case 'set_qzone_public_upvote':
+      case 'forward_qzone_public_feed': return null;
+      default: throw new Error(name);
+    }
+  };
+  const tool = f.world.tools().find((v: any) => v.name === 'qq_qzone');
+  const run = (action: string, params = {}) => tool.handler({ action, ...params }, {});
+  const read = async (action: string, params = {}) => {
+    const result = await run(action, params);
+    assert.match(result, /外部资料/);
+    return JSON.parse(result.split('\n')[1]);
+  };
+  assert.match(await run('public_feeds'), /未启用/);
+  f.world.initQzone();
+  assert.deepEqual(await read('public_capabilities'), { entrance: true });
+  const page = await read('public_feeds');
+  const target = { feed_ref: page.feeds[0].feed_ref };
+  assert.equal(page.feeds[0].author, '空友');
+  assert.equal(page.feeds[0].text, '春天来了');
+  assert.ok(!JSON.stringify(page).includes('opaque'));
+  const next = await read('public_feeds', { cursor: page.next_cursor });
+  assert.equal(calls.at(-1)?.params.cursor, 'opaque-list');
+  assert.equal(next.next_cursor, null);
+  assert.equal(next.feeds[0].text, '第二页');
+  const detail = await read('public_detail', target);
+  assert.deepEqual(detail.comments, [{ author: '小明', text: '好看' }]);
+  const before = calls.length;
+  assert.match(await run('public_comments', { feed_ref: next.feeds[0].feed_ref, cursor: detail.next_cursor }), /无效/);
+  assert.match(await run('public_forward', { tid: 'a' }), /无效/);
+  assert.match(await run('public_like', { ...target, enable: 'false' }), /须为/);
+  assert.equal(calls.length, before);
+  const comments = await read('public_comments', { ...target, cursor: detail.next_cursor });
+  assert.equal(comments.comments[0].text, '下一条评论');
+  assert.deepEqual(calls.at(-1)?.params, { feed: first, cursor: 'opaque-comments' });
+  await run('public_like', target);
+  await run('public_like', { ...target, enable: false });
+  await run('public_upvote', target);
+  await run('public_forward', { ...target, reason: '分享春天' });
+  assert.deepEqual(calls.slice(-4), [
+    { name: 'set_qzone_public_like', params: { feed: first, enable: true } },
+    { name: 'set_qzone_public_like', params: { feed: first, enable: false } },
+    { name: 'set_qzone_public_upvote', params: { feed: first, enable: true } },
+    { name: 'forward_qzone_public_feed', params: { feed: first, reason: '分享春天' } },
+  ]);
+  f.world.driver.callApi = async () => { throw new Error('协议端未实现该动作'); };
+  assert.match(await run('public_forward', target), /操作失败.*\n协议端未实现/);
+  f.world.identity.selfId++;
+  assert.match(await run('public_like', target), /引用无效/);
+  assert.match(await run('public_feeds', { cursor: page.next_cursor }), /翻页引用无效/);
+});
+
 test('空间显式附图全部有效才发布：不静默丢图，也不替换为最近图片', async (t) => {
   const { mkdirSync, writeFileSync } = await import('node:fs');
   const f = fixture(t, 'active', { qzone: { ...QQ_DEFAULTS.qzone, enabled: true, imageMode: 'recent' } });

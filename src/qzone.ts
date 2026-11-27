@@ -9,8 +9,8 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { isIP } from 'node:net';
 import type { Logger } from 'cortico/core/types.ts';
-import type { QQApi } from './types.ts';
-import type { QQIdentity } from './definition.ts';
+import type { QQIdentity } from './types.ts';
+import { PublicQZone } from './qzone-public.ts';
 
 export interface QZoneAutoReplyConfig {
   enabled: boolean;
@@ -51,9 +51,9 @@ export interface QZoneEventEnvelope {
 
 export interface QZonePosterOptions {
   cfg: QZoneConfig;
-  log: (...a: unknown[]) => void;
+  log: Logger;
   dataDir: string;
-  callApi: (action: string, params: Record<string, unknown>) => Promise<{ data?: unknown; error?: string }>;
+  callApi: (action: string, params: Record<string, unknown>) => Promise<unknown>;
   resolveLibraryImage?: (kind: string, name: string) => string | null;
   getContext: () => string;
   getRecentImageUrl: () => string | null;
@@ -63,7 +63,7 @@ export interface QZonePosterOptions {
   pushEvent: (e: QZoneEventEnvelope) => void;
   /** 由 world 注入：把"请主模型发一条动态/回一条评论"的请求交给主模型（事件驱动，不再用第二模型）。 */
   requestLLM: (nudge: string, kind: 'post' | 'reply', meta?: Record<string, unknown>) => void;
-  identity: () => QQIdentity;
+  identity: () => QQIdentity | null;
 }
 
 interface QZoneState {
@@ -118,9 +118,9 @@ export interface QZonePostDetail {
 
 export class QZonePoster {
   private readonly cfg: QZoneConfig;
-  private readonly log: (...a: unknown[]) => void;
+  private readonly log: Logger;
   private readonly dataDir: string;
-  private readonly callApi: (action: string, params: Record<string, unknown>) => Promise<{ data?: unknown; error?: string }>;
+  private readonly callApi: QZonePosterOptions['callApi'];
   private readonly resolveLibraryImage: QZonePosterOptions['resolveLibraryImage'];
   private readonly getContext: () => string;
   private readonly getRecentImageUrl: () => string | null;
@@ -128,7 +128,7 @@ export class QZonePoster {
   private readonly allowsCommentReplies: () => boolean;
   private readonly pushEvent: (e: QZoneEventEnvelope) => void;
   private readonly requestLLM: (nudge: string, kind: 'post' | 'reply', meta?: Record<string, unknown>) => void;
-  private readonly identity: () => QQIdentity;
+  readonly publicFeed: PublicQZone;
 
   private state: QZoneState = { dailyCount: 0, replyDailyCount: 0, day: '', lastReplyAt: 0, lastPosts: [] };
   private timer?: ReturnType<typeof setInterval>;
@@ -146,7 +146,7 @@ export class QZonePoster {
     this.allowsCommentReplies = opts.allowsCommentReplies;
     this.pushEvent = opts.pushEvent;
     this.requestLLM = opts.requestLLM;
-    this.identity = opts.identity;
+    this.publicFeed = new PublicQZone(opts.callApi, () => opts.identity()?.selfId);
     this.load();
   }
 

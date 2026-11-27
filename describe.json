@@ -468,7 +468,7 @@
     },
     {
       "name": "qq_qzone",
-      "description": "QQ 空间动态系列（用一个 action 选子功能）：post=发一条动态（说说，content 必填，可附图 images / 权限 permission）；delete=删除一条动态（tid）；reply=对一条动态发表评论（NapCat/SnowLuma 仅支持对整个动态评论，tid+content，comment_id 可不填；回复某条评论时在 content 里 @对方昵称 即可）；detail=查看一条动态的详情与全部评论（tid，uin=动态作者的QQ号，来自 feeds 返回）；feeds=查看好友动态列表（num）；status=查看发布器状态（开关/配额/最近动态 tid）。content 必须由你（主模型）显式给出：按\"最近聊天 + 真实看法\"以第一人称写，自然有梗，1-3 句；不要空泛、不要\"我帮你记下了\"这类托管语气。",
+      "description": "QQ 空间动态系列（用一个 action 选子功能）：post=发一条动态（说说，content 必填，可附图 images / 权限 permission）；delete=删除一条动态（tid）；reply=对一条动态发表评论（NapCat/SnowLuma 仅支持对整个动态评论，tid+content，comment_id 可不填；回复某条评论时在 content 里 @对方昵称 即可）；detail=查看一条动态的详情与全部评论（tid，uin=动态作者的QQ号，来自 feeds 返回）；feeds=查看好友动态列表（num）；status=查看发布器状态（开关/配额/最近动态 tid）。空友爱看用 public_capabilities 查询账号入口，public_feeds 浏览推荐，public_detail 阅读动态和首批评论，public_comments 续读评论。用 public_like 点赞、public_upvote 推、public_forward 转发到自己空间。content 必须由你（主模型）显式给出：按\"最近聊天 + 真实看法\"以第一人称写，自然有梗，1-3 句；不要空泛、不要\"我帮你记下了\"这类托管语气。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -480,9 +480,32 @@
               "reply",
               "detail",
               "feeds",
-              "status"
+              "status",
+              "public_capabilities",
+              "public_feeds",
+              "public_detail",
+              "public_comments",
+              "public_like",
+              "public_upvote",
+              "public_forward"
             ],
-            "description": "子功能：post 发动态 / delete 删动态 / reply 回评论 / detail 查动态详情与评论 / feeds 列动态 / status 看状态。"
+            "description": "选择空间动作。public_ 开头的动作用于空友爱看。"
+          },
+          "feed_ref": {
+            "type": "string",
+            "description": "空友爱看动态引用，使用 public_feeds 返回的 feed_ref。查看详情、续读评论、点赞、推、转发均须提供。"
+          },
+          "cursor": {
+            "type": "string",
+            "description": "public_feeds 首次省略，翻页传上次返回的 next_cursor。public_comments 使用同一条动态详情或评论页返回的 next_cursor。"
+          },
+          "enable": {
+            "type": "boolean",
+            "description": "public_like 或 public_upvote 默认 true，传 false 取消对应操作。"
+          },
+          "reason": {
+            "type": "string",
+            "description": "public_forward 转发到自己空间时的可选附言。"
           },
           "content": {
             "type": "string",
@@ -529,8 +552,8 @@
         "read"
       ],
       "summary": {
-        "zh": "QQ 空间动态:发(post)/删(delete)/回评论(reply)/列动态(feeds)/看状态(status)。",
-        "en": "QQ Zone: post / delete / reply to comment / list feeds / show status."
+        "zh": "QQ 空间说说与好友动态。支持浏览空友爱看、看评论、点赞、推和转发到自己空间。",
+        "en": "Manage QQ Zone posts and browse friends’ feeds. Read public recommendations and comments, like, upvote, or repost to your own Zone."
       }
     },
     {

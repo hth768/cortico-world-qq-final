@@ -86,7 +86,7 @@ Cortico 的 **QQ（OneBot v11 / NapCat）** World 扩展。以 `fat-fish` 仓库
 | 通知事件 | 撤回/退群等 | ✅ 增量吸收 | recall / member / poke / emoji |
 | 被动视觉(VLM) | — | ✅ 增量吸收（默认关） | 可选 OpenAI 兼容端点描述图片 |
 | 历史查询 | — | ✅ 增量吸收 | `qq_history（action=recent）` / `qq_history（action=search）` |
-| QQ 空间动态（说说） | — | ✅ 增量吸收 | 自动/手动发表、附图、回评、查看评论、删除（`qq_qzone（action=post/delete/reply/detail/feeds/status）`） |
+| QQ 空间 | — | ✅ 增量吸收 | 用 `qq_qzone` 发说说、附图、回评、查看好友动态和删除说说，也可浏览空友爱看、点赞、推或转发到自己的空间。 |
 | 群聊发言频率限制 | — | ✅ 增量吸收 | 每个群在滑动窗口内可发消息总量的硬上限（含主动与回复），防刷屏 |
 | 话题自动结束 / 防死循环 | — | ✅ 增量吸收 | 单会话 bot 连续发言超上限、或对方长时间静默则自动收尾；主动说话还按话题相似度去重，防反复换汤不换药 |
 | 情绪系统（全局心情） | `emotion.py` | ➡️ 已拆到 `cortico-bot-qq-persona` | 情绪/好感度/外号三块 bot 内部状态自 `0.5.0` 起迁移到独立 Persona 扩展 `cortico-bot-qq-persona`，装它即可获得 `qq_mood` / `qq_affinity_*` / `qq_alias_*` 工具与系统前缀注入 |
@@ -334,6 +334,17 @@ interface VoiceProvider {
 - `qq_qzone（action=detail）`：查看一条动态的详情与全部评论（`tid` + `uin`=动态作者 QQ 号，均来自 `feeds` 返回；自家动态 `uin` 可省略）。评论已规整为 `{commentId, uin, name, time, content, replies[]}`，内联 @ 标记转为可读的 `@昵称(uin:xxx)`；模型拿到评论者 uin 后用 `action=reply` + content 里 @对方 即可回复。依赖 SnowLuma `get_qzone_msg_detail`（NapCat 不一定提供，失败会返回 error）。
 - `qq_qzone（action=feeds）`：拉取 QQ 空间好友动态（feed）列表（`num`，默认 5）。返回每条动态的 `tid`（=feed 句柄 `key`）、`uin`、`nickname`、`time`、`text`（HTML 已剥为纯文本）；把 `tid`/`uin` 传给 `action=detail` 看评论、传给 `action=reply` 发评论。
 - `qq_qzone（action=status）`：返回空间功能开关、今日已发数/配额、待回评等状态。
+
+开启 QQ 空间后，可以让 AI「看看空友爱看里有什么」「给刚才那条点赞」或「把那条转到我的空间，附一句……」。转发目的地是机器人账号的 QQ 空间。需要协议端支持对应的空友爱看接口，可以先用 `public_capabilities` 查询当前账号入口。
+
+| `qq_qzone` 动作 | 用法 |
+|---|---|
+| `public_feeds` | 浏览推荐。每条返回 `feed_ref`，翻页时把 `next_cursor` 传入 `cursor`。 |
+| `public_detail`、`public_comments` | 用 `feed_ref` 读取正文和首批评论。续读评论时带同一个引用和上一页的评论游标。 |
+| `public_like`、`public_upvote` | 对引用的动态点赞或「推」。传 `enable: false` 可取消对应操作。 |
+| `public_forward` | 用 `feed_ref` 转发选中的原动态，可用 `reason` 添加附言。 |
+
+引用仅供当前机器人账号近期浏览时使用。引用过期后，重新浏览即可获取。
 - 群聊发言限速 / 话题防死循环在 `qq_send` 发送环节统一生效：长回复拆成多条 QQ 消息时逐条检查限速并计数；达到上限后，剩余段不发送，工具会报告实际已发条数。会话连续发言超限或对方久未接话时，也会停止发送。这是正常节流，不是报错。
 - **语音工具 / 命令**：
   - 收语音：QQ 语音（SILK_V3）由扩展内置 silk-wasm 解码后送 `asr.transcribeUrl` 识别；未配 `asr.transcribeUrl` 时回退到 `voice.provider` 的 ASR（如 `native` 的 `translate_record`、或 OpenAI 兼容 `/audio/transcriptions`）。QQ 语音多为 SILK，`native` 由 NapCat 服务端解码最稳，`custom`/`local` 一般要 wav/mp3/flac。
