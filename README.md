@@ -411,6 +411,8 @@ interface VoiceProvider {
 - `qq_sticker_stats`：查看已自动收藏的表情包统计——总数（及其中已同步到 QQ 收藏表情的张数）、按情感分布、最近若干条（含情感/用处/标签/文件名）。想给 QQ 回复发表情包图片时，**先调本工具拿到真实文件名**（返回里形如 `[表情包:xxx.jpg]`），再把整段 `[表情包:文件名]` 写进回复文本即可自动发出；不要编造不存在的文件名。
 - `qq_sticker_to_favorites`：把已收藏但还没进 QQ 收藏表情的表情包（开启开关前攒下的历史表情）批量补推到登录账号的 QQ「收藏表情」（custom face），让你能在 QQ 客户端里直接看到/使用。需先在设置开启「同步到 QQ 收藏表情」，且协议端支持 `add_custom_face`（如 SnowLuma）。
 - `qq_sticker_tag`：修改某张已收藏表情包的标注——情感 `emotion` / 用处 `usage` / 短标签 `tag` / 显示名 `label`（只传想改的字段），改完立即持久化保存。自动标注不准（如情感是「未知」）或想按自己的习惯整理表情库时用它；先用 `qq_sticker_stats` 拿到真实文件名再调用。
+- `qq_set_nickname` 修改机器人当前登录账号的 QQ 昵称。例如「把你的 QQ 昵称改成小满🌙」。协议端需支持 `set_qq_profile`。修改成功后，AI 的 QQ 身份信息会同步显示新昵称。
+- `qq_set_avatar` 用于更换机器人的个人 QQ 头像，需要协议端支持 `set_qq_avatar`。引用一条含图消息后，可以说「把第二张设为你的头像」。也可以说「用 emoji 文件夹里的 猫猫.gif 换头像」或「列出图片库里可以做头像的文件」。`image` 对应配置的 `imageDir`（默认 `images`），`emoji` 对应 `emojiDir`。支持 PNG、JPEG、GIF 和 WebP，单张上限 8 MiB，动图取首帧。
 - `qq_view_image`：主动重新看一张刚收到的 QQ 图片（当被动视觉没拿到描述、或你想细看时）。不传 `url` 则看最近收到的一张，也可传 `url` 指定任意图片链接，返回图片的文字描述。
 - 引用图片：引用 QQ 消息时，引用里的图片会随当前事件作为视觉附件传递；主模型不支持图片时尝试辅助视觉。图片 URL 只接受 `http(s)`，不会把来源地址写进事件。
 - 视频理解：在「视觉」配置页打开 `vision.videoEnabled` 后，收到的视频会保存到独立 `videoDir`，文件名通过内容哈希生成并写入事件的 `videoFile` / `videoFiles` 字段。扩展使用 ASR 配置中的 `asr.ffmpegPath`（同一套 PATH 与仓库 `ffmpeg-static` 回退），用 ffprobe 探测真实时长后按 `videoSegmentSec` 切成时间窗（最多 `videoMaxSegments` 个、上限 24），在每个时间窗内按 `videoFrameIntervalSec` 抽帧拼图，并**按同一时间范围抽取声音交给 ASR**，画面拼图与同窗转写一起交给主模型；主模型支持图片时一次收到多张带时间范围的拼图附件，否则逐窗调用辅助视觉后汇总成时间轴。视频接受消息 `url` 或 `file` 字段中的公开 `http(s)` 地址；超过 `videoMaxBytes` 或下载失败时明确提示，已保存但抽帧/声音提取失败时提示检查 ffmpeg。仅有协议端本地路径或文件 ID 的视频仍无法下载，不读取该路径。时间轴最多处理 `videoMaxSegments` 个时间窗。

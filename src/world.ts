@@ -6,6 +6,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync, readdirSync, openSync, statSync, appendFileSync, unlinkSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { imageAttachments } from './image-attachments.ts';
+import { avatarFile, listAvatarImages, readAvatarImage } from './avatar.ts';
 import sharp from 'sharp';
 import { forwardSegments, qqMediaUrl } from './forward-media.ts';
 import { downloadBytes } from './download.ts';
@@ -1698,16 +1699,7 @@ export class QQWorld implements World {
     const segs: OneBotSegment[] =
       typeof ev.message === 'string' ? [{ type: 'text', data: { text: ev.message } }] : (ev.message ?? []);
     const selfId = this.identity?.selfId ?? 0;
-    if (ev.message_id != null) {
-      const key = `${selfId}/${conv.address}/${ev.message_id}`;
-      this.stickerSources.delete(key);
-      const urls = segs.filter((seg) => seg.type === 'image' || seg.type === 'sticker').map((seg) => {
-        const data = seg.data as { url?: string; file?: string };
-        return [data.url, data.file].find((url) => typeof url === 'string' && isPublicFileUrl(url)) ?? null;
-      });
-      if (urls.length) this.stickerSources.set(key, urls);
-      if (this.stickerSources.size > 50) this.stickerSources.delete(this.stickerSources.keys().next().value!);
-    }
+    if (ev.message_id != null) this.rememberImageSources(selfId, conv.address, ev.message_id, segs);
 
     const atMe = segs.some((s) => s.type === 'at' && Number((s as { data: { qq: string } }).data.qq) === selfId);
 
@@ -1721,7 +1713,7 @@ export class QQWorld implements World {
     const replySeg = segs.find((s) => s.type === 'reply');
     if (replySeg) {
       const rid = Number((replySeg as { data: { id: string } }).data.id);
-      const q = await this.resolveQuoted(rid);
+      const q = await this.resolveQuoted(rid, conv);
       replyRef = q.ref;
       replyText = q.text || undefined;
       if (q.blobs?.length) blobs.push(...q.blobs);
@@ -1959,16 +1951,35 @@ export class QQWorld implements World {
     };
   }
 
-  /** 实时拉取被引用消息（对齐 fat-fish get_quoted_message 的 get_msg 路径）。 */
-  private async resolveQuoted(rid: number): Promise<{ text?: string; ref?: string; userId?: number; blobs?: BlobInput[] }> {
+  private rememberImageSources(selfId: number, address: string, id: number, segments: OneBotSegment[]): boolean {
+    const urls = segments.filter(s => s.type === 'image' || s.type === 'sticker').map(s => {
+      const data = s.data as { url?: string; file?: string };
+      return [data.url, data.file].find(url => typeof url === 'string' && isPublicFileUrl(url)) ?? null;
+    });
+    const key = `${selfId}/${address}/${id}`;
+    this.stickerSources.delete(key);
+    if (urls.length) this.stickerSources.set(key, urls);
+    if (this.stickerSources.size > 50) this.stickerSources.delete(this.stickerSources.keys().next().value!);
+    return urls.some(Boolean);
+  }
+
+  /** 实时拉取被引用消息。引用图保留原消息编号，工具可按会话精确选图。 */
+  private async resolveQuoted(rid: number, conv: Conv): Promise<{ text?: string; ref?: string; userId?: number; blobs?: BlobInput[] }> {
     if (!this.driver) return {};
+    const selfId = this.identity?.selfId ?? 0;
     try {
       const r: any = await this.driver.callApi('get_msg', { message_id: rid });
       if (!r) return {};
       const sender = r.sender ?? {};
       const userId = sender.user_id != null ? Number(sender.user_id) : undefined;
-      const ref = sender.nickname || (userId != null ? String(userId) : undefined);
-      const quotedSegments: OneBotSegment[] = typeof r.message === 'string' ? [{ type: 'text', data: { text: r.message } }] : (r.message ?? []);
+      let ref = sender.nickname || (userId != null ? String(userId) : undefined);
+      const quotedSegments = forwardSegments(r.message);
+      const sameConv = (!r.message_type || r.message_type === conv.kind) &&
+        (!r.group_id || conv.address === `group:${r.group_id}`) &&
+        (conv.kind !== 'private' || !userId || conv.address === `private:${userId === selfId ? r.target_id : userId}`);
+      if (sameConv && this.rememberImageSources(selfId, conv.address, rid, quotedSegments)) {
+        ref = `${ref || '消息'}（原消息 #${rid}）`;
+      }
       let text = renderIncoming(quotedSegments, { timezone: this.config.timezone, selfId: 0 });
       const blobs: BlobInput[] = [];
       for (const seg of quotedSegments) {
@@ -3348,6 +3359,83 @@ export class QQWorld implements World {
       },
     };
 
+    const setNickname: ToolDef = {
+      name: 'qq_set_nickname',
+      tags: ['write'],
+      barrierAfter: true,
+      description: '用户明确要求修改机器人自己的 QQ 账号昵称时调用，传入用户指定的新昵称。',
+      parameters: {
+        type: 'object',
+        properties: { nickname: { type: 'string', description: '新的 QQ 昵称，单行非空文本。' } },
+        required: ['nickname'],
+      },
+      handler: async args => {
+        const nickname = typeof args.nickname === 'string' ? args.nickname.trim() : '';
+        if (!nickname || /[\u0000-\u001f\u007f\u0085\u2028\u2029]/u.test(nickname)) return '请输入单行非空的 QQ 昵称。';
+        const driver = this.driver;
+        const selfId = this.identity?.selfId;
+        if (!driver || !selfId) return 'QQ 账号尚未连接。';
+        try {
+          await driver.callApi('set_qq_profile', { nickname });
+          if (this.driver === driver && this.identity?.selfId === selfId) this.identity.nickname = nickname;
+          return `已更新 QQ 账号 ${selfId} 的昵称。`;
+        } catch (error) {
+          return externalDataBlock('修改 QQ 昵称失败', error instanceof Error ? error.message : String(error), 500);
+        }
+      },
+    };
+
+    const avatar: ToolDef = {
+      name: 'qq_set_avatar',
+      tags: ['read', 'write'],
+      barrierAfter: true,
+      description: '仅在用户要求更换机器人自己的 QQ 头像时执行 set。引用聊天图片用 quoted 和引用里的原消息编号。要从 image 或 emoji 文件夹选图，先用 list 查文件名，再用 set。动图取首帧。',
+      parameters: { type: 'object', properties: {
+        action: { type: 'string', enum: ['list', 'set'] },
+        source: { type: 'string', enum: ['quoted', 'image', 'emoji'] },
+        file: { type: 'string', description: 'image 或 emoji 目录里的完整文件名。' },
+        offset: { type: 'integer', minimum: 0, description: 'list 翻页时使用 next_offset。' },
+        conv: { type: 'string', description: 'quoted 的原会话，例如 group:12345 或 private:12345。' },
+        message_id: { type: 'integer', description: 'quoted 的原图片消息编号，保留正负号。' },
+        index: { type: 'integer', minimum: 1, description: '原消息里的第几张图，默认 1。' },
+      }, required: ['action', 'source'] },
+      handler: async args => {
+        const dir = args.source === 'image' ? this.imageDirAbs : args.source === 'emoji' ? this.emojiDirAbs : undefined;
+        try {
+          if (args.action === 'list') {
+            if (!dir) return '请选择 image 或 emoji 目录。';
+            const offset = args.offset ?? 0;
+            if (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0) return 'offset 必须为非负整数。';
+            return externalDataBlock('头像候选文件', JSON.stringify(await listAvatarImages(dir, offset)));
+          }
+          if (args.action !== 'set') return 'action 请选择 list 或 set。';
+          const driver = this.driver;
+          const selfId = this.identity?.selfId;
+          if (!driver || !selfId) return 'QQ 账号尚未连接。';
+          let bytes: Uint8Array | null;
+          if (args.source === 'quoted') {
+            const target = /^(group|private):([1-9]\d*)$/.exec(String(args.conv));
+            if (!target || !this.isListened(target[1] as 'group' | 'private', Number(target[2]))) return '请选择已监听的原消息会话。';
+            const index = args.index ?? 1;
+            if (!Number.isSafeInteger(args.message_id) || typeof index !== 'number' || !Number.isSafeInteger(index) || index < 1) return '请核对原消息编号和图片序号。';
+            const url = this.stickerSources.get(`${selfId}/${args.conv}/${args.message_id}`)?.[index - 1];
+            if (!url) return '未找到这张图片，请重新引用原消息并核对图片序号。';
+            bytes = await this.fetchBytes(url, 'error');
+            if (!bytes) return '无法下载这张引用图片，或图片超过 8 MiB。';
+          } else {
+            if (!dir) return '请选择 quoted、image 或 emoji。';
+            bytes = await readAvatarImage(dir, args.file);
+          }
+          const file = await avatarFile(bytes);
+          if (this.driver !== driver || this.identity?.selfId !== selfId) return 'QQ 账号连接已变更，请重新选择头像。';
+          await driver.callApi('set_qq_avatar', { file });
+          return '已更换机器人自己的 QQ 头像。';
+        } catch (error) {
+          return externalDataBlock('更换头像工具失败', error instanceof Error ? error.message : String(error), 500);
+        }
+      },
+    };
+
     const viewImage: ToolDef = {
       name: 'qq_view_image',
       tags: ['read'],
@@ -4232,7 +4320,7 @@ export class QQWorld implements World {
      * 组装所有工具。
      */
 
-    const tools: ToolDef[] = [forwardById, send, confirm, viewImage, imageTool, fileTool, stickerTool, stickerStats, stickerToFavorites, stickerPoolShrink, stickerTag, proactiveTool, qzoneTool, poke, reminderTool, adminTool, ...makeHistoryTools({
+    const tools: ToolDef[] = [forwardById, send, confirm, viewImage, avatar, setNickname, imageTool, fileTool, stickerTool, stickerStats, stickerToFavorites, stickerPoolShrink, stickerTag, proactiveTool, qzoneTool, poke, reminderTool, adminTool, ...makeHistoryTools({
       getHost: () => this.host,
       sourceId: SOURCE,
       timezone: this.config.timezone,

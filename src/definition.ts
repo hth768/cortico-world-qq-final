@@ -26,6 +26,14 @@ const TOOL_SUMMARIES: Record<string, DescribeText> = {
     zh: '主动重看一张刚收到的 QQ 图片,取回它的文字描述。',
     en: 'Take another look at a received QQ picture and get its description.',
   },
+  qq_set_avatar: {
+    zh: '从引用图片、图片库或表情目录选择机器人自己的 QQ 头像。',
+    en: 'Set the bot’s QQ avatar from a quoted picture, image folder, or emoji folder.',
+  },
+  qq_set_nickname: {
+    zh: '修改机器人当前登录账号的 QQ 昵称。',
+    en: 'Change the nickname of the bot’s current QQ account.',
+  },
   qq_image: {
     zh: '独立图片库:保存最近图片、查看文件名、修改标注或删除。',
     en: 'Separate image library: save recent pictures, list files, edit annotations, or delete.',

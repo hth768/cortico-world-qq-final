@@ -732,6 +732,73 @@ test('群输入节流合并到一次事件，clear 会取消待投递；私聊�
   assert.equal(f.events.length,3);
 });
 
+test('改 QQ 昵称只提交 nickname，成功后同步当前账号身份', async t => {
+  const f = fixture(t);
+  const set = (nickname: unknown) => f.world.tools().find((v: any) => v.name === 'qq_set_nickname').handler({ nickname }, {});
+  const calls: unknown[] = [];
+  f.world.driver.callApi = async (action: string, params: unknown) => { calls.push([action, params]); return null; };
+  for (const invalid of [null, 123, '   ', '两\n行']) assert.match(await set(invalid), /请输入/);
+  assert.match(await set('  小满🌙  '), /已更新/);
+  assert.deepEqual(calls, [['set_qq_profile', { nickname: '小满🌙' }]]);
+  assert.match(f.world.envPromptVars()['qq.self'], /小满🌙/);
+  f.world.driver.callApi = async () => { throw new Error('协议端拒绝'); };
+  assert.match(await set('未通过'), /协议端拒绝/);
+  assert.equal(f.world.identity.nickname, '小满🌙');
+  const ack = Promise.withResolvers<null>();
+  f.world.driver.callApi = () => ack.promise;
+  const pending = set('旧账号的新昵称');
+  f.world.identity = { ...f.world.identity, selfId: 10002, nickname: '另一个账号' };
+  ack.resolve(null);
+  assert.match(await pending, /10001/);
+  assert.equal(f.world.identity.nickname, '另一个账号');
+});
+
+test('头像工具按引用原消息与图片序号选图，准确区分 image 和 emoji 目录', async t => {
+  const f = fixture(t, 'passive', { deliverImageAttachments: false });
+  const tool = f.world.tools().find((v: any) => v.name === 'qq_set_avatar');
+  const call = (args: any) => tool.handler(args, {});
+  const red = await sharp({ create: { width: 6, height: 3, channels: 3, background: 'red' } }).png().toBuffer();
+  const blue = await sharp({ create: { width: 3, height: 6, channels: 3, background: 'blue' } }).gif().toBuffer();
+  const sizes: number[] = [];
+  for (const [prop, dir, bytes] of [['imageDirAbs', 'images', red], ['emojiDirAbs', 'emoji', blue]] as const) {
+    const path = join(f.world.dataDir, dir);
+    f.world[prop] = path;
+    mkdirSync(path);
+    writeFileSync(join(path, '同名.png'), bytes);
+  }
+  f.world.driver.callApi = async (action: string, params: any) => {
+    if (action === 'get_msg') {
+      assert.equal(params.message_id, -59);
+      return { message_type: 'group', group_id: 12345, sender: { nickname: '用户' },
+        message: ['one', 'two'].map(name => ({ type: 'image', data: { url: 'https://example.org/' + name } })) };
+    }
+    assert.equal(action, 'set_qq_avatar');
+    assert.match(params.file, /^base64:\/\//);
+    const meta = await sharp(Buffer.from(params.file.slice(9), 'base64')).metadata();
+    assert.equal(meta.format, 'jpeg');
+    sizes.push(meta.width!);
+    return null;
+  };
+  f.world.fetchBytes = async (url: string) => url.endsWith('/two') ? blue : red;
+  await f.deliver(message(71, { message: [{ type: 'reply', data: { id: '-59' } }, { type: 'text', data: { text: '用第二张换头像' } }] }));
+  assert.match(f.events[0].text, /原消息 #-59/);
+  const quoted = { action: 'set', source: 'quoted', conv: 'group:12345', message_id: -59, index: 2 };
+  assert.match(await call(quoted), /已更换/);
+  assert.doesNotMatch(await call({ ...quoted, conv: 'private:23456' }), /已更换/);
+  assert.doesNotMatch(await call({ ...quoted, index: 3 }), /已更换/);
+  for (const source of ['image', 'emoji']) {
+    assert.match(await call({ action: 'list', source }), /同名.png/);
+    assert.match(await call({ action: 'set', source, file: '同名.png' }), /已更换/);
+  }
+  writeFileSync(join(f.world.imageDirAbs, '坏图.png'), 'bad');
+  for (const file of ['坏图.png', '../emoji/同名.png', '同名.jpg']) {
+    assert.match(await call({ action: 'set', source: 'image', file }), /失败/);
+  }
+  assert.deepEqual(sizes, [3, 6, 3]);
+  f.world.driver.callApi = async () => { throw new Error('协议端不支持'); };
+  assert.match(await call(quoted), /协议端不支持/);
+});
+
 test('长图分段为合法 JPEG，引用图片也走相同处理', async (t) => {
   const f=fixture(t,'passive');
   const bytes=await sharp({create:{width:1880,height:8805,channels:3,background:'white'}}).png().toBuffer();
@@ -745,7 +812,7 @@ test('长图分段为合法 JPEG，引用图片也走相同处理', async (t) =>
     assert.equal(blob.mime,'image/jpeg');
   }
   f.world.driver.callApi=async()=>({sender:{user_id:23456},message:[{type:'image',data:{url:'https://example.com/long.png'}}]});
-  assert.equal((await f.world.resolveQuoted(1)).blobs.length,4);
+  assert.equal((await f.world.resolveQuoted(1, { kind: 'group', address: 'group:12345' })).blobs.length,4);
 });
 
 test('本地 QQ 收藏接受路径和 result=0，失败回退 base64 并清理临时文件', async (t) => {
