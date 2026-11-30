@@ -198,6 +198,7 @@ export interface QQWorldConfig {
     warmupChance: number;
     privateCooldownSec: number;
     groupCooldownSec: number;
+    minGapMin: number;
     unrepliedThreshold: number;
     silentHours: number;
     dailyQuota: number;
@@ -438,6 +439,7 @@ export const QQ_DEFAULTS: QQWorldConfig = {
     warmupChance: 0.7,
     privateCooldownSec: 120,
     groupCooldownSec: 20,
+    minGapMin: 30,
     unrepliedThreshold: 3,
     silentHours: 6,
     dailyQuota: 20,
@@ -681,6 +683,7 @@ export const QQ_CONFIG_GROUP: ConfigGroup = {
         description: 'private=仅私聊；group=仅群；both=都主动。',
       },
       'worlds.qqbot.proactive.dailyQuota': { type: 'integer', title: '每日上限', minimum: 0, maximum: 200, 'x-hot': true, description: '每日主动消息条数上限（0=不限）。' },
+      'worlds.qqbot.proactive.minGapMin': { type: 'integer', title: '群内发言后多久可主动冒泡（分钟）', minimum: 0, 'x-hot': true, description: '从机器人在该群最近一次成功发言算起。间隔内跳过该群，不唤醒模型、不占主动配额。0 表示关闭此限制。' },
       'worlds.qqbot.qzone.enabled': { type: 'boolean', title: 'QQ空间动态', 'x-hot': false, description: '开启后可在 QQ 空间发动态、自动冒泡、回复评论。需重启生效。' },
       'worlds.qqbot.qzone.postReminderEnabled': { type: 'boolean', title: '提醒 bot 发说说', 'x-hot': true, description: '开启后按设定的间隔和概率提醒 bot 发空间动态。关闭后仍可手动发说说，评论回复由原设置控制。保存后立即生效。' },
       'worlds.qqbot.qzone.publicFeedEnabled': { type: 'boolean', title: '允许 AI 浏览空友爱看', 'x-hot': true, description: '允许 AI 浏览空友爱看的推荐和评论，以及点赞、推和转发。关闭后仍可查看好友动态、发普通说说。保存后立即生效。' },
@@ -982,6 +985,7 @@ export function normalizeConfig(raw: QQConfigSection): QQWorldConfig {
   if (typeof p.warmupChance !== 'number') p.warmupChance = QQ_DEFAULTS.proactive.warmupChance;
   if (typeof p.privateCooldownSec !== 'number') p.privateCooldownSec = QQ_DEFAULTS.proactive.privateCooldownSec;
   if (typeof p.groupCooldownSec !== 'number') p.groupCooldownSec = QQ_DEFAULTS.proactive.groupCooldownSec;
+  if (typeof p.minGapMin !== 'number' || !Number.isSafeInteger(p.minGapMin) || p.minGapMin < 0) p.minGapMin = QQ_DEFAULTS.proactive.minGapMin;
   if (typeof p.unrepliedThreshold !== 'number') p.unrepliedThreshold = QQ_DEFAULTS.proactive.unrepliedThreshold;
   if (typeof p.silentHours !== 'number') p.silentHours = QQ_DEFAULTS.proactive.silentHours;
   if (typeof p.dailyQuota !== 'number') p.dailyQuota = QQ_DEFAULTS.proactive.dailyQuota;

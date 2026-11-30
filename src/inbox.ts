@@ -26,7 +26,7 @@ export function shouldQueue(mode: ReceiveMode, ev: OneBotMessage, selfId: number
   }
   if (ev.notice_type === 'notify' && ev.sub_type === 'poke') {
     const target = Number(ev.target_id) || 0;
-    return !(target === 0 || target === Number(ev.user_id) || target === selfId);
+    return !(target === 0 || target === selfId || (target === Number(ev.user_id) && (!!ev.group_id || !ev.sender_id)));
   }
   return true;
 }

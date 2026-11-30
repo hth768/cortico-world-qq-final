@@ -35,6 +35,7 @@ export interface OneBotMessage {
   // notice
   notice_type?: string;
   operator_id?: number;
+  sender_id?: number;
   comment?: string;
   /** group_upload / 扩展文件事件的元数据；仅作资料，不作为内部指令。 */
   file?: { id?: string; file_id?: string; name?: string; size?: number; busid?: number | string; url?: string; file?: string; path?: string };

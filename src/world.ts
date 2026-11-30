@@ -1354,11 +1354,19 @@ export class QQWorld implements World {
     }
   }
 
+  // 私聊戳一戳的 user_id 可以是会话对方；SnowLuma 用 sender_id 标明实际发起者。
+  private isOwnPrivatePoke(ev: OneBotMessage): boolean {
+    const selfId = Number(ev.self_id) || this.identity?.selfId;
+    return !!selfId && !ev.group_id && ev.notice_type === 'notify' && ev.sub_type === 'poke'
+      && (Number(ev.sender_id) || Number(ev.user_id)) === selfId;
+  }
+
   // ---- 事件处理 ----
   private handleEvent(ev: OneBotMessage): void {
     if (!this.host || this.stopped) return;
     if (ev.post_type === 'meta_event') return;
     if (ev.post_type === 'notice') {
+      if (this.isOwnPrivatePoke(ev)) return;
       this.enqueue(async () => {
         const kind = ev.group_id ? 'group' : 'private';
         const id = Number(ev.group_id || ev.user_id);
@@ -2013,6 +2021,7 @@ export class QQWorld implements World {
   }
 
   private async handleNotice(ev: OneBotMessage, manual = false): Promise<void> {
+    if (this.isOwnPrivatePoke(ev)) return; // 兼容升级前已在未读箱的通知
     const host = this.deliveryHost(manual);
     // 白名单同样约束 notice 类事件（文件/撤回/进退群/戳一戳/表情回应）：
     // 普通消息在 handleEvent 里已有 isListened 检查，但 notice 走的是独立入口，
@@ -2072,13 +2081,13 @@ export class QQWorld implements World {
       const sub = ev.sub_type;
       const conv = this.ensureConv(ev.group_id ? 'group' : 'private', ev.group_id ?? ev.user_id ?? 0);
       if (sub === 'poke') {
-        const poker = Number(ev.user_id) || 0;
+        const poker = (!ev.group_id && Number(ev.sender_id)) || Number(ev.user_id) || 0;
         const rawTarget = Number(ev.target_id) || 0;
-        const selfId = this.identity?.selfId ?? 0;
+        const selfId = Number(ev.self_id) || this.identity?.selfId || 0;
         // NapCat 在「戳的是 bot 自己」时，target_id 会误回显成 poker（与 user_id 相同），
         // 导致把"别人戳了 bot"误报成"别人戳了自己"。以 bot 自身 QQ 校正：被戳方若缺失、
         // 等于 poker（误回显）或等于 bot 自身，一律记为「被戳的是 bot 自己」。
-        const pokeeIsBot = rawTarget === 0 || rawTarget === poker || rawTarget === selfId;
+        const pokeeIsBot = rawTarget === 0 || rawTarget === selfId || (rawTarget === poker && (!!ev.group_id || !ev.sender_id));
         const text = pokeeIsBot
           ? `${conv.label}：${poker} 戳了你一下`
           : `${conv.label}：${poker} 戳了 ${rawTarget}`;
@@ -2451,6 +2460,7 @@ export class QQWorld implements World {
     return null;
   }
   private recordGroupSpeak(address: string): void {
+    this.proactive?.noteGroupSpeech(address);
     if (!this.config.groupSpeak.enabled || !address.startsWith('group:')) return;
     const stamps = this.groupSpeakStamps.get(address) ?? [];
     stamps.push(Date.now());
@@ -3239,6 +3249,7 @@ export class QQWorld implements World {
         else params.user_id = target.id;
         try {
           await this.driver.callApi('send_forward_msg', params);
+          this.proactive?.noteGroupSpeech(address);
         } catch (e) {
           return '合并转发发送失败：' + String(e) + (skipped.length ? '\n（另有跳过：' + skipped.map((s) => `#${s.id}（${s.reason}）`).join('；') + '）' : '');
         }
@@ -4117,6 +4128,7 @@ export class QQWorld implements World {
             if (!driver) return '未连接到 NapCat，无法发送。';
             try {
               await driver.callApi('send_group_msg', { group_id: auth.gid!, message: [{ type: 'at', data: { qq: 'all' } }, { type: 'text', data: { text: text ? text : '' } }] });
+              this.proactive?.noteGroupSpeech(`group:${auth.gid}`);
               return `已向群 ${auth.gid} @全体成员。`;
             } catch (e) {
               const msg = e instanceof Error ? e.message : String(e);

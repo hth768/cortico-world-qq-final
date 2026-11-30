@@ -144,6 +144,7 @@ Cortico 的 **QQ（OneBot v11 / NapCat）** World 扩展。以 `fat-fish` 仓库
 | `qzone.commentAction` | `auto` | 回评所用的 OneBot action 名（NapCat/SnowLuma 为 `comment_qzone`；留 `auto` 即用内置默认值，可改）。**v0.6.0 起评论回复改为事件驱动（主模型经 qq_qzone（action=reply） 回复），不再用第二模型** |
 | `proactive.endpoint` / `proactive.apiKeySecret` / `proactive.model` | 已移除 | **v0.6.0 起主动说话改为事件驱动**：不再单独调用 LLM，改由主模型在收到主动说话事件后生成并发送，这些第二模型配置项已删除 |
 | `proactive.dailyQuota` | `20` | 每日主动消息上限（0=不限）。`topicSimilarity`/`tokenLimit` 等第二模型相关配置项已随 0.6.0 移除 |
+| `proactive.minGapMin` | `30` | bot 在群内成功发言后，至少等待多少分钟才可在同一群主动冒泡。等待期间不唤醒模型、不扣配额，其他群和私聊独立判断。设为 0 可关闭此限制。 |
 | `groupSpeak.enabled` | `true` | 群聊发言频率限制开关（含主动与回复） |
 | `groupSpeak.maxPerWindow` | `12` | 滑动窗口内每个群允许发出的消息上限；长回复拆分后逐条计数 |
 | `groupSpeak.windowSec` | `60` | 限速滑动窗口长度（秒） |

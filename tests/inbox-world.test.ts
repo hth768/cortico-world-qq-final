@@ -42,6 +42,22 @@ function fixture(t: TestContext, mode = 'active', patch = {}, packageDir = '') {
   return { world, events, call, deliver, wakes, config, fail: (v: boolean) => { fail = v; } };
 }
 
+test('私聊回戳回显不会唤醒或入箱，好友随后再次戳仍能收到', async t => {
+  for (const mode of ['passive', 'hybrid', 'batch', 'active']) {
+    const f = fixture(t, mode);
+    const notice = (sender: number, target: number) => ({ post_type: 'notice', notice_type: 'notify', sub_type: 'poke',
+      self_id: 10001, user_id: 23456, sender_id: sender, target_id: target });
+    const incoming = notice(23456, 10001);
+    const echo = notice(10001, 23456);
+    await f.deliver(incoming);
+    await f.deliver(echo);
+    await f.world.handleNotice(echo, true);
+    await f.deliver(incoming);
+    assert.equal(f.events.filter(e => e.type === 'qq.poke').length, mode === 'active' ? 0 : 2, mode);
+    assert.equal(f.world.inbox.summary().total, mode === 'active' ? 2 : 0, mode);
+  }
+});
+
 function message(id = 1, patch = {}) {
   return { post_type: 'message', message_type: 'group', self_id: 10001, group_id: 12345, user_id: 23456,
     sender: { nickname: '用户昵称', role: 'member' }, time: 1730000000, message_id: id,
@@ -291,6 +307,41 @@ test('空间发帖提醒可在运行时开关；关闭后仍可手动发帖，�
     await f.world.qzone.tick();
     assert.equal(postReminders(), expected * 2, mode);
   }
+});
+
+test('群内成功发送后，冒泡按群跳过且不扣配额，冷却跨重启并可热关闭', async t => {
+  const f = fixture(t, 'passive', { groups: [12345, 34567], proactive: { enabled: true, mode: 'group', warmupChance: 1, stableChancePerTick: 1 },
+    groupSpeak: { enabled: false }, routine: { enabled: false } });
+  const a = 'group:12345', b = 'group:34567';
+  const addGroup = (id: number) => { f.world.ensureConv('group', id).active = true; };
+  addGroup(12345);
+  f.world.initProactive();
+  f.world.proactive.stop();
+  assert.equal(f.config.proactive.minGapMin, 30);
+  f.world.driver.callApi = async () => ({ message_id: 901 });
+  await f.world.sendTo(a, '已收到');
+  const stamp = f.world.proactive.states.get(a).lastGroupSpeechAt;
+  assert.ok(Number.isFinite(stamp));
+  f.world.initProactive();
+  f.world.proactive.stop();
+  const speaker = f.world.proactive;
+  speaker.now = () => stamp + 30 * 60_000 - 1;
+  await speaker.tick();
+  assert.equal(f.events.filter(e => e.type === 'qq.proactive').length, 0);
+  assert.equal(speaker.status().dailyCount, 0);
+  addGroup(34567);
+  f.world.driver.callApi = async () => { throw new Error('发送失败'); };
+  await f.world.sendTo(b, '发送失败测试');
+  await speaker.tick();
+  assert.deepEqual(f.events.filter(e => e.type === 'qq.proactive').map(e => e.senderKey), [b]);
+  assert.equal(speaker.status().dailyCount, 1);
+  f.config.proactive.minGapMin = 0;
+  assert.ok(speaker.canSpeak({ address: a, kind: 'group' }));
+  f.config.proactive.minGapMin = 30;
+  assert.ok(!speaker.canSpeak({ address: a, kind: 'group' }));
+  speaker.now = () => stamp + 30 * 60_000;
+  await speaker.tick();
+  assert.equal(f.events.filter(e => e.type === 'qq.proactive').at(-1)?.senderKey, a);
 });
 
 test('空间评论和自动回复保持安静；随机主动聊天定时器在主动模式下不启动', async (t) => {

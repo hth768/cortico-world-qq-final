@@ -9,7 +9,9 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { Logger } from 'cortico/core/types.ts';
-import type { ProactiveConfig } from './config.ts';
+import type { QQWorldConfig } from './config.ts';
+
+type ProactiveConfig = QQWorldConfig['proactive'];
 
 /** 主动说话目标会话。由 world 的 proactiveTargets() 构造，含展示名 name 与号码 qq，避免拼出 "私聊 undefined"。 */
 export interface ProactiveTarget {
@@ -95,6 +97,7 @@ export interface ProactiveSpeakerOptions {
 
 interface State {
   lastSent: number;
+  lastGroupSpeechAt?: number;
   unreplied: number;
   firstMessageSent: boolean;
 }
@@ -139,6 +142,12 @@ export class ProactiveSpeaker {
       clearInterval(this.timer);
       this.timer = undefined;
     }
+  }
+
+  noteGroupSpeech(address: string): void {
+    if (!address.startsWith('group:')) return;
+    this.ensure(address).lastGroupSpeechAt = this.now();
+    this.save();
   }
 
   notifyReply(address: string): void {
@@ -223,6 +232,8 @@ export class ProactiveSpeaker {
     const now = this.now();
     const s = this.ensure(t.address);
     const cd = t.kind === 'group' ? this.cfg.groupCooldownSec : this.cfg.privateCooldownSec;
+    if (t.kind === 'group' && this.cfg.minGapMin > 0 && s.lastGroupSpeechAt !== undefined
+      && now - s.lastGroupSpeechAt < this.cfg.minGapMin * 60_000) return false;
     if (now - s.lastSent < cd * 1000) return false;
     if (s.unreplied >= this.cfg.unrepliedThreshold) return false;
     if (this.cfg.dailyQuota > 0 && this.dailyCount >= this.cfg.dailyQuota) return false;
@@ -234,7 +245,7 @@ export class ProactiveSpeaker {
       if (this.cfg.mode === 'private') return t.kind === 'private';
       if (this.cfg.mode === 'group') return t.kind === 'group';
       return true;
-    }).filter((t) => this.usable(t));
+    }).filter((t) => this.usable(t) && this.canSpeak(t));
     if (!targets.length) return null;
     const now = this.now();
     const scored = targets.map((t) => {
