@@ -17,6 +17,8 @@ var MODULES = [
 ];
 function isLongText(key, def) {
   if (def.type !== "string") return false;
+  if (key.endsWith(".triggerKeywords")) return true;
+  if (/(?:secret|key|token|password)$/i.test(key)) return false;
   const k = key.toLowerCase();
   if (/prompt|greeting|farewell|notice|描述|systemprompt|voicedesc|voicedesign|extra|system/.test(k)) return true;
   if (def.description && def.description.length > 90) return true;
@@ -69,7 +71,7 @@ function renderField(ctx, def, value, commit) {
       onChange: (v) => commit(v),
       onCommit: (v) => commit(v)
     });
-  } else if (/secret|key/i.test(def.key) || /key|密钥|token/i.test(def.title)) {
+  } else if (/(?:secret|key|token|password)$/i.test(def.key) || /key|密钥|token/i.test(def.title)) {
     control = ui.input({
       value: value == null ? "" : String(value),
       type: "password",
@@ -105,12 +107,6 @@ function makePanel(m) {
         } catch {
         }
       };
-      let debounceTimer = null;
-      const debounceCommit = (fn) => {
-        if (debounceTimer) clearTimeout(debounceTimer);
-        debounceTimer = setTimeout(fn, 350);
-      };
-      const commit = (fn) => debounceCommit(fn);
       const sheet = ui.sheet({ title: m.title, desc: m.desc });
       const formWrap = document.createElement("div");
       const renderForm = (s) => {
@@ -127,14 +123,9 @@ function makePanel(m) {
         head.style.margin = "4px 0 8px";
         head.textContent = "\u914D\u7F6E\u9879";
         formWrap.appendChild(head);
-        const reload = () => {
-          void loadSchema(ctx, m).then((s2) => {
-            if (s2) renderForm(s2);
-          });
-        };
         for (const def of s.properties) {
           formWrap.appendChild(renderField(ctx, def, s.values[def.key], (v) => {
-            void ctx.setConfig(m.group, { [def.key]: v }).then(() => toast("\u5DF2\u4FDD\u5B58\uFF1A" + def.key.split(".").pop())).catch((e) => toast("\u4FDD\u5B58\u5931\u8D25\uFF1A" + (e instanceof Error ? e.message : String(e)))).finally(reload);
+            void ctx.setConfig(m.group, { [def.key]: v }).then(() => toast("\u5DF2\u4FDD\u5B58\uFF1A" + def.key.split(".").pop())).catch((e) => toast("\u4FDD\u5B58\u5931\u8D25\uFF1A" + (e instanceof Error ? e.message : String(e))));
           }));
         }
       };

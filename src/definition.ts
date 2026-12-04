@@ -128,6 +128,10 @@ const EVENTS: EventDescribe[] = [
     },
   },
   {
+    type: 'qq.mention',
+    description: { zh: '仅点名群的只读提醒。', en: 'Read-only alert from a mention-only group.' },
+  },
+  {
     type: 'qq.poke',
     description: {
       zh: '有人戳了戳机器人,或被机器人戳。',

@@ -44,6 +44,8 @@ const MODULES: ModuleSpec[] = [
 
 function isLongText(key: string, def: FieldDef): boolean {
   if (def.type !== 'string') return false;
+  if (key.endsWith('.triggerKeywords')) return true;
+  if (/(?:secret|key|token|password)$/i.test(key)) return false;
   const k = key.toLowerCase();
   if (/prompt|greeting|farewell|notice|描述|systemprompt|voicedesc|voicedesign|extra|system/.test(k)) return true;
   if (def.description && def.description.length > 90) return true;
@@ -103,7 +105,7 @@ function renderField(ctx: WebUiPanelContext, def: FieldDef, value: unknown, comm
       onChange: (v: string) => commit(v),
       onCommit: (v: string) => commit(v),
     });
-  } else if (/secret|key/i.test(def.key) || /key|密钥|token/i.test(def.title)) {
+  } else if (/(?:secret|key|token|password)$/i.test(def.key) || /key|密钥|token/i.test(def.title)) {
     control = ui.input({
       value: value == null ? '' : String(value),
       type: 'password',
@@ -137,13 +139,6 @@ function makePanel(m: ModuleSpec): WebUiPanel {
       const ui = ctx.ui;
       const toast = (msg: string) => { try { ui.toast(msg); } catch { /* noop */ } };
 
-      let debounceTimer: ReturnType<typeof setTimeout> | null = null;
-      const debounceCommit = (fn: () => void) => {
-        if (debounceTimer) clearTimeout(debounceTimer);
-        debounceTimer = setTimeout(fn, 350);
-      };
-      const commit = (fn: () => void) => debounceCommit(fn);
-
       const sheet = ui.sheet({ title: m.title, desc: m.desc });
       const formWrap = document.createElement('div');
 
@@ -161,13 +156,11 @@ function makePanel(m: ModuleSpec): WebUiPanel {
         head.style.margin = '4px 0 8px';
         head.textContent = '配置项';
         formWrap.appendChild(head);
-        const reload = () => { void loadSchema(ctx, m).then((s2) => { if (s2) renderForm(s2); }); };
         for (const def of s.properties) {
           formWrap.appendChild(renderField(ctx, def, s.values[def.key], (v) => {
             void ctx.setConfig(m.group, { [def.key]: v })
               .then(() => toast('已保存：' + def.key.split('.').pop()))
-              .catch((e: unknown) => toast('保存失败：' + (e instanceof Error ? e.message : String(e))))
-              .finally(reload);
+              .catch((e: unknown) => toast('保存失败：' + (e instanceof Error ? e.message : String(e))));
           }));
         }
       };

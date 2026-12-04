@@ -18,6 +18,14 @@ test('长文本整段策略仍遵守字节上限，不丢 Unicode 或 @ 和引�
   assert.equal(plan.groups.flat().filter(x=>x.type==='text').map(x=>x.data.text).join(''),text);
   assert.equal(plan.groups[0][0].type,'reply');assert.equal(plan.groups.at(-1)!.at(-1)!.type,'at');
 });
+test('按句拆分兼容 LF、CRLF 和 CR，空行不多发气泡', () => {
+  const text = '第一行\n第二行\r\n\r\n第三行\r第四行';
+  const plan = planReply([{ type: 'text', data: { text } }], {
+    splitBySentence: true, sentencesPerMessage: 1, maxBytes: 100, minSentenceChars: 0,
+  });
+  assert.deepEqual(plan.groups.map(g => g[0].data.text), ['第一行', '第二行', '第三行', '第四行']);
+});
+
 test('合并转发保留尾部 @，短句合并策略可关闭',()=>{
   const plan=planReply([{type:'at',data:{qq:23456}},{type:'text',data:{text:'第一句。第二句。'}}],{
     splitBySentence:true,sentencesPerMessage:1,maxBytes:100,forwardChars:1,atPosition:'tail'});

@@ -84,6 +84,11 @@ export function stripStickerPoolTags(text: string): string {
   return dropStickerSentinel(markStickerPoolTag(text).text);
 }
 
+/** NapCat 的自定义表情图片子类型。普通图片不带这个标记。 */
+export function customSticker(file: string): OneBotSegment {
+  return { type: 'image', data: { file, sub_type: 1, summary: '[动画表情]' } };
+}
+
 /** 在一条消息的段里找到哨兵：删掉哨兵并把图片插到同一气泡；找不到返回 false。 */
 function placeStickerInSegs(segs: OneBotSegment[], file: string): boolean {
   for (let i = 0; i < segs.length; i++) {
@@ -94,10 +99,10 @@ function placeStickerInSegs(segs: OneBotSegment[], file: string): boolean {
     const cleaned = data.text.split(STICKER_POOL_SENTINEL).join('');
     if (cleaned.trim()) {
       data.text = cleaned;
-      segs.splice(i + 1, 0, { type: 'image', data: { file } });
+      segs.splice(i + 1, 0, customSticker(file));
     } else {
       // 标记单独占了一条（比如整句只有 [表情]）：这条就只发图片
-      segs.splice(i, 1, { type: 'image', data: { file } });
+      segs.splice(i, 1, customSticker(file));
     }
     return true;
   }
@@ -123,7 +128,7 @@ export function attachStickerPoolImage(groups: OneBotSegment[][], file: string):
   for (const group of groups) if (placeStickerInSegs(group, file)) return true;
   for (const group of groups) scrubStickerSentinels(group);
   if (groups.length) {
-    groups[groups.length - 1].push({ type: 'image', data: { file } });
+    groups[groups.length - 1].push(customSticker(file));
     return true;
   }
   return false;
@@ -134,7 +139,7 @@ export function attachStickerPoolImageToNodes(nodes: ReplyForwardNode[], file: s
   for (const node of nodes) if (placeStickerInSegs(node.data.content, file)) return true;
   for (const node of nodes) scrubStickerSentinels(node.data.content);
   if (nodes.length) {
-    nodes[nodes.length - 1].data.content.push({ type: 'image', data: { file } });
+    nodes[nodes.length - 1].data.content.push(customSticker(file));
     return true;
   }
   return false;
@@ -147,5 +152,5 @@ export function scrubStickerPoolSentinels(groups: OneBotSegment[][]): void {
 
 /** 一条只含图片的消息段（「表情单独发一条」时插在最前面）。 */
 export function stickerImageSegments(file: string): OneBotSegment[] {
-  return [{ type: 'image', data: { file } }];
+  return [customSticker(file)];
 }

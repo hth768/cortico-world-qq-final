@@ -10,6 +10,7 @@ import { avatarFile, listAvatarImages, readAvatarImage } from './avatar.ts';
 import sharp from 'sharp';
 import { forwardSegments, qqMediaUrl } from './forward-media.ts';
 import { downloadBytes } from './download.ts';
+import { QuoteCache, messageKey } from './quote-cache.ts';
 import { randomBytes } from 'node:crypto';
 import { createConnection, isIP } from 'node:net';
 import { type BlobInput, type EventEnvelope, type Language, type Logger, type PromptDocDecl, type ToolCallContext, type ToolDef, type ToolSpec, type World, type WorldWebUiDecl, type WorldHost, type WorldLamp, type WorldPanelDecl, type WorldStreamSocket } from 'cortico/core/types.ts';
@@ -17,8 +18,8 @@ import { OneBotDriver } from './driver.ts';
 import { QZonePoster, type QZoneConfig, type QZoneEventEnvelope } from './qzone.ts';
 import { publicActions } from './qzone-public.ts';
 import { QQ_CONFIG_GROUP, QQ_VOICE_GROUP, QQ_ASR_GROUP, QQ_PATCH_KEYS, QQ_DEFAULTS, normalizeConfig, toIds, type QQConfigSection, type QQWorldConfig } from './config.ts';
-import { transcribeRecord, transcribeAudioBytes, synthesizeVoice, checkVoiceDeps, voiceReady, splitIntoSentences, type RuntimeVoiceCfg } from './voice.ts';
-import { isAbsolute, join, dirname, relative } from 'node:path';
+import { decodeToWav, transcribeRecord, transcribeAudioBytes, synthesizeVoice, checkVoiceDeps, voiceReady, splitIntoSentences, type RuntimeVoiceCfg } from './voice.ts';
+import { delimiter, isAbsolute, join, dirname, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveLibraryImage, buildOutgoing, countChars, planReply, sendIntervalForChars, eventClock, eventTs, renderIncoming, renderSegmentsPlain, splitReplyIntoMessages } from './normalize.ts';
 import { forwardSource as inferForwardSource } from './forward-source.ts';
@@ -186,6 +187,7 @@ export class QQWorld implements World {
   private packageDir = '';
   private emojiDirAbs = '';
   /** 本进程已处理过的 message_id（去重，防止 NapCat 重投导致同一消息回两遍）。仅内存。 */
+  private readonly quotes = new QuoteCache();
   private readonly processedIds = new Set<string>();
   /**
    * 兜底自动回复状态。当一条"应当回复"的入站消息（私聊 / 被 @ 的群消息）触发了本轮，
@@ -1312,11 +1314,14 @@ export class QQWorld implements World {
     if (!this.isListened(kind, id)) return;
     const messageId = Number(event.message_id);
     if (Number.isSafeInteger(messageId) && messageId !== 0) {
-      if (this.processedIds.has(String(messageId))) return;
+      const key = messageKey(address, event);
+      if (this.processedIds.has(key)) return;
+      this.processedIds.add(key);
       this.processedIds.add(String(messageId));
       if (this.processedIds.size > 60000) this.processedIds.clear();
     }
     const conv = this.ensureConv(kind, id);
+    this.quotes.capture(address, event, this.resolveSender(event, kind, id), this.config.timezone);
     if (!stale && kind === 'group' && this.config.receiveMode === 'batch') {
       const delivery = this.msgChain.then(async () => {
         if (!this.stopped && this.config.gapRecovery.enabled && this.inboxAllowed(address, event.self_id)) {
@@ -1347,6 +1352,7 @@ export class QQWorld implements World {
     this.msgChain = delivery.catch(() => {});
     try { await delivery; }
     catch (e) {
+      this.processedIds.delete(messageKey(address, event));
       this.processedIds.delete(String(messageId));
       this.knownMessages.delete(String(messageId));
       this.scheduleSaveState();
@@ -1361,10 +1367,42 @@ export class QQWorld implements World {
       && (Number(ev.sender_id) || Number(ev.user_id)) === selfId;
   }
 
+  private mentionReminders = new Set<string>();
+
+  /** 名单外的点名提醒不创建会话、不处理文件，也不授予发送或管理权限。 */
+  private async remindMention(ev: OneBotMessage): Promise<void> {
+    const gid = Number(ev.group_id), self = Number(ev.self_id);
+    const from = Number(ev.sender_id || ev.user_id);
+    if (!this.host || this.stopped || this.host.isPaused?.() || this.config.receiveMode === 'active'
+      || !self || self !== this.identity?.selfId || !from || from === self
+      || this.isListened('group', gid) || !toIds(this.config.mentionOnlyGroups).includes(gid)) return;
+    const poke = ev.post_type === 'notice' && ev.notice_type === 'notify' && ev.sub_type === 'poke' && Number(ev.target_id) === self;
+    const keywords = [...this.config.triggerKeywords, ...this.config.wakeWords.split(/[\s,，、;；]+/).filter(Boolean)];
+    if (!poke && !(ev.post_type === 'message' && ev.message_type === 'group' && !shouldQueue('hybrid', ev, self, { keywords }))) return;
+    const key = `${self}:${gid}:${from}:${ev.time}:${poke ? 'poke' : ev.message_id}`;
+    if (this.mentionReminders.has(key)) return;
+    const body = poke ? '戳了你' : (Array.isArray(ev.message)
+      ? ev.message.filter(s => s.type === 'text').map(s => s.data.text).join('')
+      : String(ev.message ?? '').replace(/\[CQ:[^\]]*\]/g, '')).slice(0, 500);
+    await this.host.pushEvent({
+      type: 'qq.mention', ts: eventTs(this.config.timezone), source: SOURCE, origin: 'external',
+      senderKey: `group:${gid}`, text: `群 ${gid} 的 ${from} 点名提醒（该群只读，无法回复）\n${body}`,
+      meta: { conv: `group:${gid}`, readOnly: true },
+    }, { trigger: 'debounce' });
+    this.mentionReminders.add(key);
+    if (this.mentionReminders.size > 512) this.mentionReminders.delete(this.mentionReminders.values().next().value!);
+  }
+
   // ---- 事件处理 ----
   private handleEvent(ev: OneBotMessage): void {
     if (!this.host || this.stopped) return;
     if (ev.post_type === 'meta_event') return;
+    if (ev.group_id && !this.isListened('group', Number(ev.group_id))
+      && toIds(this.config.mentionOnlyGroups).includes(Number(ev.group_id))
+      && (ev.post_type === 'message' || ev.post_type === 'notice')) {
+      this.enqueue(() => this.remindMention(ev));
+      return;
+    }
     if (ev.post_type === 'notice') {
       if (this.isOwnPrivatePoke(ev)) return;
       this.enqueue(async () => {
@@ -1427,14 +1465,16 @@ export class QQWorld implements World {
     // 若直接 enqueue 会被处理两遍 → 同一消息回两遍。已在内存里出现过的消息直接丢弃。
     if (ev.message_id != null) {
       const mid = String(ev.message_id);
-      if (this.processedIds.has(mid)) {
+      const key = messageKey(address, ev);
+      if (this.processedIds.has(key)) {
         this.log.warn('重复消息事件，跳过', { message_id: mid });
         return;
       }
-      this.processedIds.add(mid);
-      // 内存增长保护：超过 6 万条清空（QQ message_id 单调递增，短期内不会复用）。
+      this.processedIds.add(mid); // gap recovery's ID index
+      this.processedIds.add(key);
       if (this.processedIds.size > 60000) this.processedIds.clear();
     }
+    this.quotes.capture(address, ev, sender, this.config.timezone);
     this.enqueue(async () => {
       if (!this.isListened(kind, id)) return;
       if (kind === 'group') {
@@ -1721,7 +1761,7 @@ export class QQWorld implements World {
     const replySeg = segs.find((s) => s.type === 'reply');
     if (replySeg) {
       const rid = Number((replySeg as { data: { id: string } }).data.id);
-      const q = await this.resolveQuoted(rid, conv);
+      const q = await this.resolveQuoted(rid, conv, ev);
       replyRef = q.ref;
       replyText = q.text || undefined;
       if (q.blobs?.length) blobs.push(...q.blobs);
@@ -1784,7 +1824,7 @@ export class QQWorld implements World {
         if (this.config.sticker.enabled && this.stickers) {
           const sd = s.data as { subType?: string; summary?: string };
           const summary = typeof sd.summary === 'string' ? sd.summary : '';
-          const isStickerLike = sd.subType === 'sticker' || /\[?(动画)?表情|贴纸|sticker|emoji/i.test(summary);
+          const isStickerLike = Number(s.data.sub_type) === 1 || sd.subType === 'sticker' || /\[?(动画)?表情|贴纸|sticker|emoji/i.test(summary);
           const asSticker = isStickerLike || this.config.sticker.captureMode === 'allImages';
           if (asSticker && !this.host?.isPaused?.()) {
             this.stickers.ingest(url, conv.address, summary);
@@ -1807,7 +1847,7 @@ export class QQWorld implements World {
           if (!this.host?.isPaused?.()) this.stickers.ingest(url, conv.address, summary);
         }
       } else if (s.type === 'record') {
-        const url = (s.data as { url?: string }).url;
+        const url = [s.data.url, s.data.file].find(v => v && /^https?:\/\//i.test(v));
         let asText = false;
         if (this.config.voice.enabled && this.config.voice.asr) {
           const transcribed = await transcribeRecord(s, (ev as { message_id?: number }).message_id, this.driver, this.voiceRuntime(), this.log);
@@ -1971,24 +2011,21 @@ export class QQWorld implements World {
     return urls.some(Boolean);
   }
 
-  /** 实时拉取被引用消息。引用图保留原消息编号，工具可按会话精确选图。 */
-  private async resolveQuoted(rid: number, conv: Conv): Promise<{ text?: string; ref?: string; userId?: number; blobs?: BlobInput[] }> {
-    if (!this.driver) return {};
-    const selfId = this.identity?.selfId ?? 0;
+  /** Resolve only the snapshot bound on receipt. Protocol IDs can be reused. */
+  private async resolveQuoted(rid: number, conv: Conv, ev?: OneBotMessage): Promise<{ text?: string; ref?: string; userId?: number; blobs?: BlobInput[] }> {
+    const selfId = Number(ev?.self_id ?? this.identity?.selfId);
+    const missing = { ref: `#${rid}`, text: '原消息不可用' };
+    const original = this.quotes.get(selfId, conv.address, rid);
+    if (!original?.token || (ev && ev.localQuoteToken !== original.token) ||
+        (ev && this.config.replyMaxGapSec > 0 && (ev.time || Date.now() / 1000) - original.time > this.config.replyMaxGapSec) ||
+        (this.identity && selfId !== this.identity.selfId)) return missing;
     try {
-      const r: any = await this.driver.callApi('get_msg', { message_id: rid });
-      if (!r) return {};
-      const sender = r.sender ?? {};
-      const userId = sender.user_id != null ? Number(sender.user_id) : undefined;
-      let ref = sender.nickname || (userId != null ? String(userId) : undefined);
-      const quotedSegments = forwardSegments(r.message);
-      const sameConv = (!r.message_type || r.message_type === conv.kind) &&
-        (!r.group_id || conv.address === `group:${r.group_id}`) &&
-        (conv.kind !== 'private' || !userId || conv.address === `private:${userId === selfId ? r.target_id : userId}`);
-      if (sameConv && this.rememberImageSources(selfId, conv.address, rid, quotedSegments)) {
-        ref = `${ref || '消息'}（原消息 #${rid}）`;
+      const { userId, images: quotedSegments } = original;
+      let ref = original.name || String(userId);
+      if (this.rememberImageSources(selfId, conv.address, rid, quotedSegments)) {
+        ref = `${ref}（原消息 #${rid}）`;
       }
-      let text = renderIncoming(quotedSegments, { timezone: this.config.timezone, selfId: 0 });
+      let text = original.text;
       const blobs: BlobInput[] = [];
       for (const seg of quotedSegments) {
         if (seg.type !== 'image') continue;
@@ -2016,7 +2053,7 @@ export class QQWorld implements World {
       return { text: text || '', ref, userId, blobs: blobs.length ? blobs : undefined };
     } catch (e) {
       this.log.warn('获取引用消息失败', { err: String(e), rid });
-      return {};
+      return missing;
     }
   }
 
@@ -2506,13 +2543,19 @@ export class QQWorld implements World {
   }
 
   /** 统一记录 OneBot 返回的 message_id，供引用回复和合并转发使用。 */
-  private rememberSentMessage(address: string, response: unknown, ids?: string[]): void {
+  private rememberSentMessage(address: string, response: unknown, ids?: string[], segments?: OneBotSegment[]): void {
     if (!response || typeof response !== 'object') return;
     const messageId = (response as { message_id?: unknown }).message_id;
     if (messageId == null) return;
     const id = String(messageId);
     this.knownMessages.set(id, { conv: address, ts: Date.now(), self: true });
     if (this.config.gapRecovery.enabled) this.gaps?.noteSent(address, Number(id));
+    if (this.identity) {
+      const { selfId, nickname } = this.identity;
+      this.quotes.capture(address, { self_id: selfId, time: Math.floor(Date.now() / 1000),
+        post_type: 'message_sent', message_id: Number(id), message: segments ?? '[原消息内容不可用]' },
+        { userId: selfId, name: nickname || String(selfId) }, this.config.timezone);
+    }
     ids?.push(id);
     this.scheduleSaveState();
   }
@@ -2669,7 +2712,23 @@ export class QQWorld implements World {
     }
   }
 
-  private async sendTo(address: string, text: string, replyMessageId?: number, atQQs?: number[], voiceRequested = false): Promise<string> {
+  private groupSends = new Set<string>();
+
+  private async guardedSend(address: string, send: () => Promise<string>): Promise<string> {
+    if (!address.startsWith('group:') || !this.config.groupSpeak.enabled) return send();
+    const blocked = this.checkGroupSpeak(address);
+    if (blocked) return QQWorld.SEND_BLOCKED + blocked;
+    if (this.groupSends.has(address)) return QQWorld.SEND_BLOCKED + '本群有消息正在发送，请稍后重试。';
+    this.groupSends.add(address);
+    try { return await send(); }
+    finally { this.groupSends.delete(address); }
+  }
+
+  private sendTo(address: string, text: string, replyMessageId?: number, atQQs?: number[], voiceRequested = false): Promise<string> {
+    return this.guardedSend(address, () => this.sendReply(address, text, replyMessageId, atQQs, voiceRequested));
+  }
+
+  private async sendReply(address: string, text: string, replyMessageId?: number, atQQs?: number[], voiceRequested = false): Promise<string> {
     if (!this.driver) return '未连接到 NapCat。';
     // 模型(尤其 DeepSeek)常在回复里把换行写成字面 "\n"(反斜杠+字母n 两字符)。
     // OneBot 会原样发到 QQ 显示成字符,故这里归一化为真实换行符。
@@ -2746,6 +2805,22 @@ export class QQWorld implements World {
       missing.push(`${kind}「${name}」：${reason}`);
       this.log.warn('本地附件未发送', { kind, name, dirs, reason });
     });
+    // 先检查整条消息里的库文件，再发第一段。检查首帧即可，原图/动图仍原样发送。
+    let imageIndex = 0;
+    for (const seg of outgoing) {
+      if (seg.type !== 'image') continue;
+      imageIndex++;
+      const { file } = seg.data;
+      try {
+        const input = file.startsWith('base64://') ? Buffer.from(file.slice(9), 'base64') : readFileSync(file);
+        const image = sharp(input, { limitInputPixels: 64 * 1024 * 1024 });
+        const { format } = await image.metadata();
+        if (!['gif', 'png', 'jpeg', 'webp'].includes(format ?? '')) throw new Error('unsupported image');
+        await image.resize(1, 1).raw().toBuffer();
+      } catch {
+        missing.push(`第${imageIndex}张图损坏、过大或格式不支持（请用 GIF、PNG、JPEG 或 WebP）`);
+      }
+    }
     if (missing.length) {
       const reason = `本条未发送：${missing.length} 个标记无法解析或读取。${missing.slice(0, 3).join('；')}。`;
       this.log.warn(reason, { address });
@@ -2868,7 +2943,7 @@ export class QQWorld implements World {
         const r: any = await this.driver.callApi('send_msg', { ...paramsBase, message: valid });
         ok++;
         this.recordGroupSpeak(address);
-        this.rememberSentMessage(address, r, ids);
+        this.rememberSentMessage(address, r, ids, valid as unknown as OneBotSegment[]);
       } catch (e) {
         if (valid.some((seg) => seg.type === 'image')) failedImages++;
         this.log.warn('发送失败', {
@@ -3074,7 +3149,7 @@ export class QQWorld implements World {
       const sitePkgs = join(venvRoot, 'Lib', 'site-packages');
       const hasVenv = existsSync(join(venvRoot, 'pyvenv.cfg'));
       const pyPath = existsSync(sitePkgs)
-        ? sitePkgs + (process.env.PYTHONPATH ? path.delimiter + process.env.PYTHONPATH : '')
+        ? sitePkgs + (process.env.PYTHONPATH ? delimiter + process.env.PYTHONPATH : '')
         : (process.env.PYTHONPATH || '');
       this.asrSidecar = spawn(
         python,
@@ -3248,8 +3323,12 @@ export class QQWorld implements World {
         if (target.kind === 'group') params.group_id = target.id;
         else params.user_id = target.id;
         try {
-          await this.driver.callApi('send_forward_msg', params);
-          this.proactive?.noteGroupSpeech(address);
+          const blocked = await this.guardedSend(address, async () => {
+            await this.driver!.callApi('send_forward_msg', params);
+            this.recordGroupSpeak(address);
+            return '';
+          });
+          if (blocked) return blocked;
         } catch (e) {
           return '合并转发发送失败：' + String(e) + (skipped.length ? '\n（另有跳过：' + skipped.map((s) => `#${s.id}（${s.reason}）`).join('；') + '）' : '');
         }
@@ -3647,23 +3726,27 @@ export class QQWorld implements World {
       tags: ['read'],
       barrierAfter: true,
       description:
-        '查看已自动收藏的表情包统计：总数、按情感分布、最近若干条（含情感/用处/标签/文件名）。想给 QQ 回复发表情包图片时，先调本工具拿到真实文件名（返回里的 [表情包:xxx.jpg]），再把整段 [表情包:文件名] 写进回复文本即可自动发出；不要编造不存在的文件名。',
+        '查看已自动收藏的表情包统计：总数、按情感分布、默认轮换展示全库候选（含情感/用处/标签/文件名），查最近收到的用 order=recent。想给 QQ 回复发表情包图片时，先调本工具拿到真实文件名（返回里的 [表情包:xxx.jpg]），再把整段 [表情包:文件名] 写进回复文本即可自动发出；不要编造不存在的文件名。',
       parameters: {
         type: 'object',
-        properties: { limit: { type: 'number', description: '返回最近几条，默认 10。' } },
+        properties: {
+          limit: { type: 'number', description: '返回几条，默认 10。' },
+          order: { type: 'string', enum: ['rotate', 'recent'], description: 'rotate 从全库轮换选择（默认），recent 按最近出现排序。' },
+        },
         required: [],
       },
       handler: async (args) => {
         this.log.info('调用 qq_sticker_stats');
         if (!this.stickers) return '表情包收藏未启用。';
         const limit = typeof args.limit === 'number' && Number.isFinite(args.limit) ? Math.max(1, Math.min(50, args.limit)) : 10;
-        const s = this.stickers.stats(limit);
-        const lines = s.recent.map(
+        const recent = args.order === 'recent';
+        const s = this.stickers.stats(recent ? limit : 0);
+        const lines = (recent ? s.recent : this.stickers.suggest(limit)).map(
           (m) =>
             `- [表情包:${m.file}] ${m.label}（情感:${m.emotion} / 用处:${m.usage}${m.tag ? ' / 标签:' + m.tag : ''} / 出现${m.count}次）`,
         );
         const byEmo = Object.entries(s.byEmotion).map(([k, v]) => `${k}:${v}`).join('，') || '无';
-        return `已收藏表情包共 ${s.total} 张（其中已同步到 QQ 收藏表情 ${s.synced} 张）；情感分布：${byEmo}\n最近：\n${lines.join('\n') || '（暂无）'}`;
+        return `已收藏表情包共 ${s.total} 张（其中已同步到 QQ 收藏表情 ${s.synced} 张）；情感分布：${byEmo}\n${recent ? '最近' : '全库轮换'}：\n${lines.join('\n') || '（暂无）'}`;
       },
     };
 
@@ -3744,7 +3827,7 @@ export class QQWorld implements World {
       description:
         'QQ 空间动态系列（用一个 action 选子功能）：' +
         'post=发一条动态（说说，content 必填，可附图 images / 权限 permission）；' +
-        'delete=删除一条动态（tid）；reply=对一条动态发表评论（NapCat/SnowLuma 仅支持对整个动态评论，tid+content，comment_id 可不填；回复某条评论时在 content 里 @对方昵称 即可）；' +
+        'delete=删除一条动态（tid）；reply=发表评论（tid、content，好友动态还须提供贴主 uin。支持楼中楼的协议端可加 comment_id 和 comment_uin 回复父评论）；' +
         'detail=查看一条动态的详情与全部评论（tid，uin=动态作者的QQ号，来自 feeds 返回）；' +
         'feeds=查看好友动态列表（num）；status=查看发布器状态（开关/配额/最近动态 tid）。' +
         (publicFeedEnabled ? '空友爱看用 public_capabilities 查询账号入口，public_feeds 浏览推荐，public_detail 阅读动态和首批评论，public_comments 续读评论。用 public_like 点赞、public_upvote 推、public_forward 转发到自己空间。' : '') +
@@ -3760,13 +3843,14 @@ export class QQWorld implements World {
             enable: { type: 'boolean', description: 'public_like 或 public_upvote 默认 true，传 false 取消对应操作。' },
             reason: { type: 'string', description: 'public_forward 转发到自己空间时的可选附言。' },
           } : {}),
-          content: { type: 'string', description: '【post】动态正文（必填）：以第一人称写，结合最近聊天与记忆发表真实看法/吐槽/简介/心情。' },
+          content: { type: 'string', description: '【post/reply】动态或评论正文（必填）。' },
           topic: { type: 'string', description: '可选方向提示，如"吐槽最近的天气""介绍一下小明"。' },
           images: { type: 'array', items: { type: 'string' }, description: '【post】附图数组：公开 HTTP(S)、base64://、data:image/...;base64 或 [图片:文件名] / [表情包:文件名]。内联合计最多 8 MiB，不接受任意路径；[] 表示不配图。' },
           permission: { type: 'number', description: '【post】可见权限 ugc_right，默认 1=公开。' },
           tid: { type: 'string', description: '【delete/reply/detail】动态 tid（来自 feeds 返回、post 返回或 status 最近列表）。' },
-          uin: { type: 'number', description: '【detail】动态作者（贴主）的 QQ 号，来自 feeds 返回的 uin；查好友动态详情时必填，自家动态可省略。' },
-          comment_id: { type: 'string', description: '【reply】评论 id（可选；NapCat/SnowLuma 仅支持对整个动态发表评论，comment_id 不会被使用）。' },
+          uin: { type: 'number', description: '【detail/reply】贴主的 QQ 号，取自 feeds 的 uin。好友动态必填，自己的动态可省略。' },
+          comment_uin: { type: 'number', description: '【reply】父评论作者的 QQ 号（取自 detail）。' },
+          comment_id: { type: 'string', description: '【reply】父评论 id（取自 detail）。楼中楼须和 comment_uin 成对提供，一级评论省略。' },
           num: { type: 'number', description: '【feeds】返回条数，默认 5。' },
         },
         required: ['action'],
@@ -3803,18 +3887,19 @@ export class QQWorld implements World {
           }
           case 'reply': {
             const tid = String(args.tid ?? '');
-            const cid = String(args.comment_id ?? '');
+            const cid = String(args.comment_id ?? '').trim();
+            if (args.comment_id !== undefined && !cid) return '回复失败：父评论 id 为空。发表一级评论时请省略 comment_id。';
             const content = typeof args.content === 'string' ? args.content : '';
             if (!tid || !content) return 'tid / content 都不能为空（comment_id 可不填）。';
-            // 注意 replyComment 签名是 (commentId, text, tid)，与早期 (tid, cid, content) 不同。
-            const r = await this.qzone.replyComment(cid, content, tid);
-            return r.ok ? `已对动态 tid=${tid} 发表评论。` : `回复失败：${r.error ?? '未知错误'}（评论回复 action 可在控制台 qzone.commentAction 调整）`;
+            const r = await this.qzone.replyComment(cid, content, tid, args.uin, args.comment_uin);
+            if (!r.ok) return `回复失败：${r.error}`;
+            return cid ? `已回复动态 tid=${tid} 下的评论 ${cid}。` : `已对动态 tid=${tid} 发表评论。`;
           }
           case 'feeds': {
             const num = typeof args.num === 'number' && Number.isFinite(args.num) ? Math.max(1, Math.min(50, args.num)) : 5;
             const r = await this.qzone.getFeeds(num);
             if (!r.ok) return `获取动态列表失败：${r.error ?? '未知错误'}`;
-            return `${externalDataBlock('QQ 空间动态资料', `最近 ${num} 条动态：\n${JSON.stringify(r.feeds ?? []).slice(0, 2000)}`)}\n（每条含 tid/uin；用 qq_qzone(action=reply, tid=该条tid) 对好友动态发表评论；用 qq_qzone(action=detail, tid=该条tid, uin=该条uin) 查看该动态的详情与全部评论）`;
+            return `${externalDataBlock('QQ 空间动态资料', `最近 ${num} 条动态：\n${JSON.stringify(r.feeds ?? []).slice(0, 2000)}`)}\n（每条含 tid/uin；用 qq_qzone(action=reply, tid=该条tid, uin=该条uin, content=评论正文) 对好友动态发表评论；用 qq_qzone(action=detail, tid=该条tid, uin=该条uin) 查看该动态的详情与全部评论）`;
           }
           case 'detail': {
             const tid = String(args.tid ?? '');
@@ -3824,9 +3909,9 @@ export class QQWorld implements World {
             if (!r.ok) return `获取详情失败：${r.error ?? '未知错误'}`;
             const d = r.detail!;
             const comments = d.comments.length
-              ? d.comments.map((c) => `- ${c.name}(uin:${c.uin})：${c.content}${c.replies?.length ? ` ↩ 回复：${c.replies.map((x) => `${x.name}(uin:${x.uin})：${x.content}`).join('；')}` : ''}`).join('\n')
+              ? d.comments.map((c) => `- ${c.name}(comment_uin:${c.uin}, comment_id:${c.commentId})：${c.content}${c.replies?.length ? ` ↩ 回复：${c.replies.map((x) => `${x.name}(uin:${x.uin})：${x.content}`).join('；')}` : ''}`).join('\n')
               : '（暂无评论）';
-            return `动态详情 tid=${d.tid}：\n${externalDataBlock('QQ 空间动态和评论资料', `动态正文：${d.content}\n评论数 ${d.commentNum}：\n${comments}`)}\n（回复评论：用 qq_qzone(action=reply, tid=本动态tid, content)，content 里 @对方昵称 即可，评论者 uin 已在上面）`;
+            return `动态详情 tid=${d.tid}：\n${externalDataBlock('QQ 空间动态和评论资料', `动态正文：${d.content}\n评论数 ${d.commentNum}：\n${comments}`)}\n（用 qq_qzone(action=reply, tid=本动态tid, uin=贴主QQ号, content=正文) 发表评论。楼中楼另传上面的 comment_id 和 comment_uin，须协议端支持。）`;
           }
           case 'status': {
             const s = this.qzone.status();
@@ -4127,8 +4212,13 @@ export class QQWorld implements World {
             const driver = this.driver;
             if (!driver) return '未连接到 NapCat，无法发送。';
             try {
-              await driver.callApi('send_group_msg', { group_id: auth.gid!, message: [{ type: 'at', data: { qq: 'all' } }, { type: 'text', data: { text: text ? text : '' } }] });
-              this.proactive?.noteGroupSpeech(`group:${auth.gid}`);
+              const address = `group:${auth.gid}`;
+              const blocked = await this.guardedSend(address, async () => {
+                await driver.callApi('send_group_msg', { group_id: auth.gid!, message: [{ type: 'at', data: { qq: 'all' } }, { type: 'text', data: { text: text ? text : '' } }] });
+                this.recordGroupSpeak(address);
+                return '';
+              });
+              if (blocked) return blocked;
               return `已向群 ${auth.gid} @全体成员。`;
             } catch (e) {
               const msg = e instanceof Error ? e.message : String(e);
@@ -4762,30 +4852,10 @@ export class QQWorld implements World {
     return result.meta ?? null;
   }
 
-  /** 语音 best-effort 解码：用系统 ffmpeg 把 NapCat 提供的语音转成 wav；失败返回 null（不阻塞）。 */
+  /** 与转写共用下载、SILK 解码和本地 FFmpeg 配置。 */
   private decodeVoice(url: string): Promise<Uint8Array | null> {
-    return new Promise((resolve) => {
-      let proc: ReturnType<typeof spawn> | null = null;
-      try {
-        proc = spawn('ffmpeg', ['-y', '-i', url, '-f', 'wav', '-ac', '1', '-ar', '16000', 'pipe:1'], {
-          stdio: ['ignore', 'pipe', 'ignore'],
-        });
-        const chunks: Buffer[] = [];
-        proc.stdout?.on('data', (d) => chunks.push(d as Buffer));
-        proc.on('close', (code) => resolve(code === 0 ? Buffer.concat(chunks) : null));
-        proc.on('error', () => resolve(null));
-        setTimeout(() => {
-          try {
-            proc?.kill();
-          } catch {
-            /* ignore */
-          }
-          resolve(null);
-        }, 20000);
-      } catch {
-        resolve(null);
-      }
-    });
+    const cfg = this.voiceRuntime();
+    return decodeToWav(url, cfg.ffmpegCandidates, cfg.transcribeTimeout, this.log);
   }
 
   shutdownVerification() {

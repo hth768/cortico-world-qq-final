@@ -5,7 +5,7 @@ export type OneBotSegment =
   | { type: 'markdown'; data: { content?: string } }
   | { type: 'at'; data: { qq: number | string; name?: string } }
   | { type: 'face'; data: { id: number | string } }
-  | { type: 'image'; data: { file: string; url?: string; summary?: string } }
+  | { type: 'image'; data: { file: string; url?: string; summary?: string; sub_type?: number } }
   | { type: 'sticker'; data: { file?: string; url?: string; summary?: string } }
   | { type: 'record'; data: { file: string; url?: string } }
   | { type: 'video'; data: { file: string; url?: string } }
@@ -16,6 +16,8 @@ export type OneBotSegment =
   | { type: 'xml'; data: { data: string } };
 
 export interface OneBotMessage {
+  /** Assigned locally on receipt, preserved when queued for later delivery. */
+  localQuoteToken?: string;
   time: number;
   self_id: number;
   post_type: 'message' | 'message_sent' | 'notice' | 'meta_event' | 'request';

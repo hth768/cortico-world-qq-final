@@ -10,7 +10,7 @@ const MAX_FIELD = 80;
 const FILE_RE = /^file-[a-f0-9]{16}\.[a-z0-9]{1,8}$/i;
 const ALLOWED_EXT = new Set(['.7z', '.avi', '.bin', '.csv', '.doc', '.docx', '.flac', '.gif', '.gz', '.jpg', '.jpeg', '.json', '.m4a', '.mkv', '.mov', '.mp3', '.mp4', '.pdf', '.png', '.ppt', '.pptx', '.rar', '.tar', '.txt', '.wav', '.webm', '.webp', '.xls', '.xlsx', '.xml', '.zip']);
 
-function isPublicHttpUrl(raw: string): boolean {
+export function isPublicHttpUrl(raw: string): boolean {
   if (!/^https?:\/\//i.test(raw)) return false;
   try {
     const h = new URL(raw).hostname.toLowerCase().replace(/^\[|\]$/g, '');

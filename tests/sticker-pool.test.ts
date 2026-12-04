@@ -172,6 +172,7 @@ test('表情单独发一条：清掉哨兵并返回只含图片的消息段', ()
   const img = stickerImageSegments('D:/pool/happy/h.png');
   assert.equal(img.length, 1);
   assert.equal(img[0].type, 'image');
+  assert.equal(img[0].data.sub_type, 1);
   assert.equal((img[0].data as { file: string }).file, 'D:/pool/happy/h.png');
 });
 

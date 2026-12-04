@@ -2,7 +2,7 @@ import { nowIso, shortTime } from 'cortico/core/util.ts';
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { faceName, faceIdByName } from './qface-map.ts';
-import { STICKER_POOL_SENTINEL } from './sticker-tag.ts';
+import { customSticker, STICKER_POOL_SENTINEL } from './sticker-tag.ts';
 import type { OneBotSegment } from './types.ts';
 
 /**
@@ -15,14 +15,14 @@ import type { OneBotSegment } from './types.ts';
  *   2. 解析后必须仍落在 emojiDir 之内（含符号链接指向的真实路径再验一次）；
  *   3. 必须是普通文件。
  * 精确文件名不存在时，会在同一目录内补全或替换常见图片扩展名；任何候选都不满足时，
- * 当作「未配置/文件缺失」静默丢弃该标记（与原有降级行为一致）。
+ * 返回空值，由发送端报告失败。
  */
 function resolveEmojiFile(emojiDir: string, fname: string): string | null {
   try {
     if (!fname || fname.length > 200) return null;
     if (isAbsolute(fname) || /^[a-zA-Z]:/.test(fname) || fname.includes('\0')) return null;
     // 归一化各平台分隔符后，任何 `..` 片段都直接拒绝
-    const unified = fname.replace(/\//g, sep);
+    const unified = fname.replace(/[\\/]/g, sep);
     if (unified.split(sep).some((seg) => seg === '..')) return null;
 
     const base = resolve(emojiDir);
@@ -194,16 +194,19 @@ export function renderSegmentsPlain(segments: OneBotSegment[] | string | undefin
 
 /**
  * 把待发送文本构建为 OneBot 发送段（对齐 fat-fish parse_reply_segments）：
- *   - [表情包:文件名] → image 段（本地文件，位于 emojiDir 下；缺扩展名或写错常见扩展名时自动修正，仍找不到则丢弃）
+ *   - [表情包:文件名] → image 段（本地文件，位于 emojiDir 下；缺扩展名或写错常见扩展名时自动修正，仍找不到则回调 onMissing）
  *   - [图片:文件名] → image 段（本地文件，位于 imageDir 下；目录与 emojiDir 分开）
  *   - [表情N] / [表情N:名称] → face 段
  *   - [中文表情名]（命中映射，如 [旺柴]/[笑哭]）→ face 段
  *   - @名字 / @QQ号 → at 段
  *   - 其它 [..] → 普通文本（保留方括号原样）
- * emojiDir/imageDir 为空时不解析对应标记。
+ * 对应库目录为空时也回调 onMissing。
  */
 export function buildOutgoing(text: string, emojiDir = '', imageDir = '', imageTransport: 'path' | 'base64' = 'path', stickerDir = emojiDir, onMissing?: (kind: string, name: string, dirs: string[], reason: string) => void): OneBotSegment[] {
   const imageSegment = (file: string): OneBotSegment | null => {
+    try {
+      if (statSync(file).size > 64 * 1024 * 1024) return null;
+    } catch { return null; }
     if (imageTransport === 'base64') {
       try {
         return { type: 'image', data: { file: `base64://${readFileSync(file).toString('base64')}` } };
@@ -214,7 +217,7 @@ export function buildOutgoing(text: string, emojiDir = '', imageDir = '', imageT
     return { type: 'image', data: { file } };
   };
   const segments: OneBotSegment[] = [];
-  const re = /\[((?:表情包:|图片:)[^\[\]]{0,200}|[^\[\]]{1,40})\]|@([^\s@，,。！？!?；;：:()[\]{}<>]{1,30})/g;
+  const re = /\[((?:表情包:|图片:)[^\[\]]*|[^\[\]]{1,40})\]|@([^\s@，,。！？!?；;：:()[\]{}<>]{1,30})/g;
   let last = 0;
   let m: RegExpExecArray | null;
   while ((m = re.exec(text)) !== null) {
@@ -233,8 +236,8 @@ export function buildOutgoing(text: string, emojiDir = '', imageDir = '', imageT
         const dirs = sticker ? [stickerDir, emojiDir] : [imageDir];
         const file = resolveLibraryImage(fname, dirs);
         const segment = file ? imageSegment(file) : null;
-        if (segment) segments.push(segment);
-        else onMissing?.(sticker ? '表情包' : '图片', fname.replace(/[\r\n\x00-\x1f]/g, ' '), dirs, file ? '文件不可读取' : '文件不存在或不是安全的库内文件');
+        if (segment?.type === 'image') segments.push(sticker ? customSticker(segment.data.file) : segment);
+        else onMissing?.(sticker ? '表情包' : '图片', fname.slice(0, 200).replace(/[\r\n\x00-\x1f]/g, ' '), dirs, file ? '文件不可读取或超过 64 MiB' : '文件不存在或不是安全的库内文件');
       } else if (/^表情\s*\d+(?:[:：][^\]]*)?$/.test(inner)) {
         const id = inner.match(/^表情\s*(\d+)/)![1];
         segments.push({ type: 'face', data: { id: Number(id) } });
@@ -530,7 +533,26 @@ export function parseJsonCard(data: string | undefined): string | null {
   if (!data) return null;
   try {
     const card = JSON.parse(data);
-    const prompt = card?.meta?.detail_1?.text ?? card?.prompt;
+    const detail = card?.meta?.detail_1 ?? card?.meta?.news;
+    const prompt = detail?.text ?? card?.prompt;
+    const title = [detail?.desc, detail?.title, prompt].find(v => typeof v === 'string' && v.trim())?.trim().slice(0, 200);
+    // 只展示 B 站视频地址，不访问外部网络或携带分享跟踪参数。
+    for (const raw of [detail?.qqdocurl, detail?.jumpUrl, detail?.url]) {
+      if (typeof raw !== 'string' || raw.length > 4096) continue;
+      let u: URL;
+      try { u = new URL(raw); } catch { continue; }
+      if (!['https:', 'http:'].includes(u.protocol) || u.username || u.password || u.port) continue;
+      const short = u.hostname === 'b23.tv' && /^\/[a-z\d_-]{1,64}\/?$/i.test(u.pathname);
+      const video = ['www.bilibili.com', 'm.bilibili.com', 'bilibili.com'].includes(u.hostname)
+        && /^\/video\/(?:BV[a-z\d]{10}|av\d{1,20})\/?$/i.test(u.pathname);
+      if (short || video) {
+        const page = u.searchParams.get('p');
+        return `${title || 'B站视频'} https://${u.hostname}${u.pathname}${video && page && /^[1-9]\d{0,4}$/.test(page) ? '?p=' + page : ''}`;
+      }
+    }
+    if (title && /哔哩哔哩|bilibili|B站/i.test([detail?.title, detail?.appid === '1109937557' ? 'B站' : '', prompt].join(' '))) {
+      return `${title}（未提供可用的视频链接，可在 B 站按标题搜索）`;
+    }
     if (typeof prompt === 'string' && prompt.trim()) return prompt.trim().slice(0, 200);
     if (Array.isArray(card?.app) === false && typeof card?.text === 'string') return card.text.slice(0, 200);
   } catch {

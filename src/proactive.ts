@@ -34,7 +34,7 @@ export interface RoutineConfig {
 }
 
 export class Routine {
-  constructor(private readonly cfg: RoutineConfig, private readonly log: (...a: unknown[]) => void) {}
+  constructor(private readonly cfg: RoutineConfig, private readonly log: Pick<import('cortico/core/types.ts').Logger, 'info' | 'warn' | 'error'>) {}
 
   segment(): string | null {
     if (!this.cfg.enabled) return null;
@@ -86,7 +86,7 @@ function routineSegment(cfg: RoutineConfig): string {
 
 export interface ProactiveSpeakerOptions {
   cfg: ProactiveConfig;
-  log: (...a: unknown[]) => void;
+  log: Pick<import('cortico/core/types.ts').Logger, 'info' | 'warn' | 'error'>;
   dataDir: string;
   getTargets: () => ProactiveTarget[];
   routine: RoutineConfig;
@@ -104,7 +104,7 @@ interface State {
 
 export class ProactiveSpeaker {
   private readonly cfg: ProactiveConfig;
-  private readonly log: (...a: unknown[]) => void;
+  private readonly log: Pick<import('cortico/core/types.ts').Logger, 'info' | 'warn' | 'error'>;
   private readonly dataDir: string;
   private readonly getTargets: () => ProactiveTarget[];
   private readonly routine: RoutineConfig;
@@ -252,7 +252,7 @@ export class ProactiveSpeaker {
       const s = this.ensure(t.address);
       const age = now - s.lastSent;
       const cd = t.kind === 'group' ? this.cfg.groupCooldownSec : this.cfg.privateCooldownSec;
-      const warm = s.state === 'warmup' && !this.firstMessageSent(t);
+      const warm = !s.firstMessageSent;
       const p = warm ? this.cfg.warmupChance : this.cfg.stableChancePerTick;
       return { t, score: Math.min(1, age / (cd * 1000)) * p + (s.unreplied > 0 ? 0.15 : 0) };
     });
@@ -265,10 +265,6 @@ export class ProactiveSpeaker {
       if (r < acc) return x.t;
     }
     return scored[0]?.t ?? null;
-  }
-
-  private firstMessageSent(address: string): boolean {
-    return this.ensure(address).firstMessageSent;
   }
 
   private async tick(): Promise<void> {
@@ -311,7 +307,7 @@ export class ProactiveSpeaker {
     const s = this.ensure(t.address);
     s.lastSent = this.now();
     s.unreplied += 1;
-    if (s.state === 'warmup' && !this.firstMessageSent(t.address)) s.firstMessageSent = true;
+    s.firstMessageSent = true;
     this.dailyCount += 1;
     this.pushRecent(`[${this.hhmm()}] 主动→${this.label(t)}`);
     this.save();
@@ -385,7 +381,7 @@ export class ProactiveSpeaker {
         if (typeof raw.lastRoutineSegment === 'string') this.lastRoutineSegment = raw.lastRoutineSegment as typeof this.lastRoutineSegment;
       }
     } catch (e) {
-      this.log.warn('load failed', e);
+      this.log.warn('load failed', { err: String(e) });
     }
   }
 

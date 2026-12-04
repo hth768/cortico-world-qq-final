@@ -59,6 +59,7 @@ export interface QQWorldConfig {
   token: string;
   /** 监听中的群（fat-fish 的 GROUP_WHITELIST / 内置的 activeGroupIds）；控制台以空格/逗号分隔字符串编辑。 */
   groups: string | number[];
+  mentionOnlyGroups: string | number[];
   /** 监听中的私聊对方 QQ（activePrivatePeers）；同上，字符串或数组皆可。 */
   privates: string | number[];
   /** 私聊聚合窗口（ms），fat-fish PRIVATE_AGGREGATION_WINDOW。 */
@@ -353,6 +354,7 @@ export const QQ_DEFAULTS: QQWorldConfig = {
   // 不会退化成「无鉴权监听」。正向连接留空表示不校验。
   token: '',
   groups: [],
+  mentionOnlyGroups: [],
   privates: [],
   privateAggregationWindow: 0,
   receiveMode: 'hybrid',
@@ -572,6 +574,8 @@ export const QQ_CONFIG_GROUP: ConfigGroup = {
       'worlds.qqbot.wsPort': { type: 'integer', title: '反向监听端口', minimum: 1, maximum: 65535, 'x-hot': false, description: '需与协议端「设置反向客户端」里填的端口一致（出厂默认 8080）。' },
       'worlds.qqbot.wsPath': { type: 'string', title: '反向监听路径', 'x-hot': false, description: '需与协议端「设置反向客户端」里填的路径一致，默认 /onebot/v11/ws。注意结尾的 /ws 不能少。' },
       'worlds.qqbot.token': { type: 'string', title: 'OneBot Token', 'x-hot': false, description: '【反向连接必填】桌宠启动时会自动生成一串随机 Token 并保存到 dataDir/reverse-token.txt（跨重启不变），就显示在下方输入框里。把它整串复制到协议端「设置反向客户端」的鉴权 Token，然后在协议端点「保存连接」，即可连上。仅当连接模式为 forward（正向）时，才改填协议端「设置正向服务器」里那个 Token。' },
+      'worlds.qqbot.replyMaxGapSec': { type: 'integer', title: '可引用原消息的最长间隔（秒）', 'x-hot': true, minimum: 0, description: '默认 600 秒。0 表示不限制时间，仍只使用本次运行保存的最近 2000 条本地快照。' },
+      'worlds.qqbot.mentionOnlyGroups': { type: 'string', title: '仅接收点名提醒的群', 'x-hot': true, description: '填写普通监听名单外的群号。仅接收 @机器人、正文包含唤醒关键词或戳机器人的文字提醒，不授权发言。主动查收和暂停期间忽略。留空关闭。' },
       'worlds.qqbot.groups': { type: 'string', title: '监听群', 'x-hot': true, description: '监听的群号，用空格或逗号分隔；空=不监听任何群（白名单模式，与私聊一致）。改完即时生效，不用重启。' },
       'worlds.qqbot.privates': { type: 'string', title: '监听私聊', 'x-hot': true, description: '监听的私聊对方 QQ 号，用空格或逗号分隔。改完即时生效，不用重启。' },
       'worlds.qqbot.receiveMode': {
@@ -877,6 +881,7 @@ export function normalizeConfig(raw: QQConfigSection): QQWorldConfig {
     if (c[k] === undefined) c[k] = v;
   }
   c.groups = toIds(c.groups);
+  c.mentionOnlyGroups = toIds(c.mentionOnlyGroups);
   c.privates = toIds(c.privates);
   if (typeof c.privateAggregationWindow !== 'number') c.privateAggregationWindow = QQ_DEFAULTS.privateAggregationWindow;
   c.triggerKeywords = (Array.isArray(c.triggerKeywords) ? c.triggerKeywords : String(c.triggerKeywords ?? '').split(/[,，\r\n]+/))
@@ -910,7 +915,7 @@ export function normalizeConfig(raw: QQConfigSection): QQWorldConfig {
   if (!Number.isInteger(c.wakeDebounceSeconds) || c.wakeDebounceSeconds < 0 || c.wakeDebounceSeconds > 30) c.wakeDebounceSeconds = QQ_DEFAULTS.wakeDebounceSeconds;
   if (!Number.isInteger(c.wakeDebounceMaxMessages) || c.wakeDebounceMaxMessages < 1 || c.wakeDebounceMaxMessages > 50) c.wakeDebounceMaxMessages = QQ_DEFAULTS.wakeDebounceMaxMessages;
   if (typeof c.maxSequenceGap !== 'number') c.maxSequenceGap = QQ_DEFAULTS.maxSequenceGap;
-  if (typeof c.replyMaxGapSec !== 'number') c.replyMaxGapSec = QQ_DEFAULTS.replyMaxGapSec;
+  if (!Number.isSafeInteger(c.replyMaxGapSec) || c.replyMaxGapSec < 0) c.replyMaxGapSec = QQ_DEFAULTS.replyMaxGapSec;
   if (typeof c.maxMessageBytes !== 'number') c.maxMessageBytes = QQ_DEFAULTS.maxMessageBytes;
   c.forwardExpandLimit = typeof c.forwardExpandLimit === 'number' && Number.isFinite(c.forwardExpandLimit)
     ? Math.max(1, Math.min(200, Math.floor(c.forwardExpandLimit))) : QQ_DEFAULTS.forwardExpandLimit;

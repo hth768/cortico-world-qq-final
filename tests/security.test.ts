@@ -403,3 +403,32 @@ test('腾讯语音下载使用浏览器请求头并拒绝跳转和超大响应',
     globalThis.fetch = originalFetch;
   }
 });
+
+test('file 字段中的 QQ SILK 和其他域名的 SILK 均无需 ffmpeg，识别接口收到 16k WAV', async t => {
+  const { encode } = await import('silk-wasm');
+  const { transcribeRecord, decodeToWav } = await import('../src/voice.ts');
+  const pcm = Buffer.alloc(6400);
+  for (let i = 0; i < pcm.length / 2; i++) pcm.writeInt16LE(Math.round(8000 * Math.sin(i / 4)), i * 2);
+  const { data } = await encode(pcm, 16000);
+  const sent: Buffer[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url === 'http://127.0.0.1:8778/asr') {
+      sent.push(init.body as Buffer);
+      return Response.json({text:'测试语音'});
+    }
+    assert.equal(init.redirect, 'error');
+    return new Response(Uint8Array.from(data));
+  });
+  const cfg = {transcribeUrl:'http://127.0.0.1:8778', transcribeTimeout:1000, ffmpegCandidates:[]};
+  for (const host of ['multimedia.nt.qq.com.cn', 'audio.example.com']) {
+    const seg = {type:'record',data:{file:'https://' + host + '/test.amr'}};
+    assert.equal(await transcribeRecord(seg, 1, {} as any, cfg as any, console), '测试语音');
+  }
+  assert.equal(sent.length, 2);
+  for (const wav of sent) {
+    assert.equal(wav.subarray(0,4).toString(), 'RIFF');
+    assert.equal(wav.readUInt32LE(24), 16000);
+    assert(wav.length > 44);
+  }
+  assert.equal(await decodeToWav('file:///tmp/audio.amr', [], 1000), null);
+});
