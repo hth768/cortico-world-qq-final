@@ -20,7 +20,9 @@ export interface OneBotMessage {
   localQuoteToken?: string;
   time: number;
   self_id: number;
-  post_type: 'message' | 'message_sent' | 'notice' | 'meta_event' | 'request';
+  type?: string;
+  detail_type?: string;
+  post_type: 'qzone' | 'interact' | 'message' | 'message_sent' | 'notice' | 'meta_event' | 'request';
   message_type?: 'private' | 'group';
   sub_type?: string;
   message_id?: number;

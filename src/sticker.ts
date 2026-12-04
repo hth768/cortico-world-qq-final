@@ -409,7 +409,7 @@ export class StickerStore {
     if (bytes[0] === 0xff && bytes[1] === 0xd8) return '.jpg';
     if (bytes[0] === 0x89 && bytes[1] === 0x50) return '.png';
     if (bytes[0] === 0x47 && bytes[1] === 0x49) return '.gif';
-    if (bytes.length >= 12 && bytes.slice(0, 4).toString('hex') === '52494646') return '.webp';
+    if (bytes.length >= 12 && Buffer.from(bytes.subarray(0, 4)).toString('hex') === '52494646') return '.webp';
     return '.img';
   }
 

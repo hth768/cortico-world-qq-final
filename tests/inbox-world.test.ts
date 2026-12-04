@@ -335,6 +335,7 @@ test('群内成功发送后，冒泡按群跳过且不扣配额，冷却跨重�
   await speaker.tick();
   assert.deepEqual(f.events.filter(e => e.type === 'qq.proactive').map(e => e.senderKey), [b]);
   assert.equal(speaker.status().dailyCount, 1);
+  assert.equal(speaker.anyFirstMessageSent(), true, '首次发起后退出预热概率');
   f.config.proactive.minGapMin = 0;
   assert.ok(speaker.canSpeak({ address: a, kind: 'group' }));
   f.config.proactive.minGapMin = 30;

@@ -68,7 +68,7 @@ function loadSchema(ctx: WebUiPanelContext, m: ModuleSpec): Promise<SchemaResp |
   return ctx.invoke<SchemaResp>('config', [m.group, m.prefix, m.topOnly]).catch(() => null);
 }
 
-function renderField(ctx: WebUiPanelContext, def: FieldDef, value: unknown, commit: (v: unknown) => void): HTMLElement {
+function renderField(ctx: WebUiPanelContext, def: FieldDef, value: unknown, commit: (v: string | number | boolean) => void): HTMLElement {
   const ui = ctx.ui;
   const wrap = document.createElement('div');
   wrap.style.margin = '10px 0';
@@ -90,7 +90,7 @@ function renderField(ctx: WebUiPanelContext, def: FieldDef, value: unknown, comm
       onChange: (v: string) => commit(v),
     });
   } else if (def.type === 'integer' || def.type === 'number') {
-    const num = (v: string): unknown => (def.type === 'integer' ? parseInt(v || '0', 10) : parseFloat(v || '0'));
+    const num = (v: string): number => (def.type === 'integer' ? parseInt(v || '0', 10) : parseFloat(v || '0'));
     control = ui.input({
       value: value == null ? '' : String(value),
       type: 'number',
@@ -209,7 +209,6 @@ function makePanel(m: ModuleSpec): WebUiPanel {
 
         const restart = ui.button('重启连接', {
           size: 'sm',
-          title: '按当前配置重建 OneBot 连接（改完连接参数点一下即可生效）',
           onClick: () => {
             restart.disabled = true;
             restart.textContent = '重启中…';
@@ -227,6 +226,7 @@ function makePanel(m: ModuleSpec): WebUiPanel {
             });
           },
         });
+        restart.title = '按当前配置重建 OneBot 连接（改完连接参数点一下即可生效）';
         bar.appendChild(restart);
 
         // 反向连接会自动生成鉴权 Token（持久化到 dataDir/reverse-token.txt，跨重启不变）。

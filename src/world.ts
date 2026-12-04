@@ -13,7 +13,7 @@ import { downloadBytes } from './download.ts';
 import { QuoteCache, messageKey } from './quote-cache.ts';
 import { randomBytes } from 'node:crypto';
 import { createConnection, isIP } from 'node:net';
-import { type BlobInput, type EventEnvelope, type Language, type Logger, type PromptDocDecl, type ToolCallContext, type ToolDef, type ToolSpec, type World, type WorldWebUiDecl, type WorldHost, type WorldLamp, type WorldPanelDecl, type WorldStreamSocket } from 'cortico/core/types.ts';
+import { type BlobInput, type EventEnvelope, type Logger, type PromptDocDecl, type ToolCallContext, type ToolDef, type ToolSpec, type World, type WorldWebUiDecl, type WorldHost, type WorldLamp, type WorldPanelDecl, type WorldStreamSocket } from 'cortico/core/types.ts';
 import { OneBotDriver } from './driver.ts';
 import { QZonePoster, type QZoneConfig, type QZoneEventEnvelope } from './qzone.ts';
 import { publicActions } from './qzone-public.ts';
@@ -498,7 +498,7 @@ export class QQWorld implements World {
       allowsCommentReplies: () => this.config.receiveMode === 'passive',
       log: this.log,
       dataDir: this.dataDir,
-      callApi: (action, params) => this.driver.callApi(action, params),
+      callApi: (action, params) => this.driver?.callApi(action, params) ?? Promise.reject(new Error('QQ 协议端未连接')),
       getContext: () => this.qzoneContext(),
       getRecentImageUrl: () => this.recentImageUrl(),
       resolveLibraryImage: (kind, name) => resolveLibraryImage(name, kind === '图片' ? [this.imageDirAbs] : [this.stickerDirAbs, this.emojiDirAbs]),
@@ -508,14 +508,14 @@ export class QQWorld implements World {
           this.inbox.add('qzone', { kind: 'qzone', event: e }, this.identity?.selfId ?? 0);
           return;
         }
-        void this.host.pushEvent(e as never, { trigger: 'piggyback' });
+        void this.host?.pushEvent(e as never, { trigger: 'piggyback' });
       },
       // 事件驱动：把"请主模型发动态/回评论"的请求交给主模型（不再用第二模型）。
       // qzone 事件携带不可信外部内容（评论原文 / 群聊取材）：origin 用 'external' 不被当可信指令，
       // 并用 trigger:'flush' 保证唤醒主模型回合；不可信原文已放入 meta（数据），text 只放指令。
       requestLLM: (nudge, kind, meta) => {
         if (this.config.receiveMode === 'active' || kind === 'reply' && this.config.receiveMode === 'hybrid') return;
-        this.host.pushEvent(
+        this.host?.pushEvent(
           {
             type: kind === 'reply' ? 'qq.qzone.reply' : 'qq.qzone.post',
             origin: 'external',
@@ -583,7 +583,7 @@ export class QQWorld implements World {
       // 事件驱动：把"要主动说点什么"的请求交给主模型生成并发送（不再用第二模型）。
       requestSpeech: (t, nudge, pending) => {
         const address = t.address;
-        this.host.pushEvent({
+        this.host?.pushEvent({
           type: 'qq.proactive',
           origin: 'internal',
           source: SOURCE,
@@ -731,7 +731,7 @@ export class QQWorld implements World {
     const id = Number(idStr);
     if (!Number.isFinite(id)) return '';
     if (this.config.proactive.withNickname === false) {
-      const youAre = this.config.whoAmITalkingTo
+      const youAre = 'whoAmITalkingTo' in this.config && this.config.whoAmITalkingTo
         ? `[你正在和谁对话]\n${this.config.whoAmITalkingTo}\n`
         : '';
       const scope = kind === 'group' ? '你此刻正在这个 QQ 群里（公开群聊，在场的是群成员不是某一个人）' : '你此刻正在和对方私聊';
@@ -907,7 +907,7 @@ export class QQWorld implements World {
    *  模型来源由 {@link resolveHelperModel} 决定：三项配置缺一不可，密钥走框架 secret()。 */
   private async completeChat(
     cfg: { endpoint: string; apiKeySecret: string; model: string },
-    messages: ChatMsg[],
+    messages: Array<{ role: string; content: string | unknown[] }>,
     opts: { temperature?: number; maxTokens?: number } | undefined,
     feature: string,
   ): Promise<string | null> {
@@ -1014,7 +1014,7 @@ export class QQWorld implements World {
       // 改为推事件交由主模型决定怎么说、用 qq_send 发（qq_send 会查监听名单 / 授权）。
       if (addr) {
         try {
-          this.host.pushEvent(
+          this.host?.pushEvent(
             {
               type: 'qq.reminder',
               ts: eventTs(this.config.timezone),
@@ -1424,8 +1424,11 @@ export class QQWorld implements World {
       return;
     }
     // QQ 空间互动事件（评论/点赞等）：交给 qzone 发布器处理，不进入聊天消息流。
-    if (ev.post_type === 'qzone' || ev.post_type === 'interact' || /qzone/i.test(String((ev as Record<string, unknown>).detail_type ?? (ev as Record<string, unknown>).sub_type ?? ''))) {
-      if (this.qzone) void this.enqueue(() => this.qzone!.onEvent(ev as unknown as Record<string, unknown>));
+    if (ev.post_type === 'qzone' || ev.post_type === 'interact' || /qzone/i.test(String(ev.detail_type ?? ev.sub_type ?? ''))) {
+      if (this.qzone) this.enqueue(async () => {
+        const data = ev.data && typeof ev.data === 'object' ? { ...ev.data } : undefined;
+        this.qzone?.onEvent({ type: ev.type, data });
+      });
       return;
     }
     if (ev.post_type !== 'message' && ev.post_type !== 'message_sent') return;
@@ -1849,7 +1852,7 @@ export class QQWorld implements World {
       } else if (s.type === 'record') {
         const url = [s.data.url, s.data.file].find(v => v && /^https?:\/\//i.test(v));
         let asText = false;
-        if (this.config.voice.enabled && this.config.voice.asr) {
+        if (this.driver && this.config.voice.enabled && this.config.voice.asr) {
           const transcribed = await transcribeRecord(s, (ev as { message_id?: number }).message_id, this.driver, this.voiceRuntime(), this.log);
           if (transcribed) {
             if (text) text += '\n';
@@ -3173,7 +3176,6 @@ export class QQWorld implements World {
           // detached:true 在 Windows 会分配独立控制台，与 windowsHide 冲突且对 re-exec 无效；去掉它。
           detached: false,
           windowsHide: true,
-          creationFlags: 0x08000000, // CREATE_NO_WINDOW，与 windowsHide 互补，确保终点进程无控制台
         },
       );
       this.asrSidecar.unref();
@@ -3870,7 +3872,7 @@ export class QQWorld implements World {
         switch (action) {
           case 'post': {
             const r = await this.qzone.post({
-              content: typeof args.content === 'string' ? args.content : undefined,
+              content: typeof args.content === 'string' ? args.content : '',
               topic: typeof args.topic === 'string' ? args.topic : undefined,
               images: args.images,
               permission: typeof args.permission === 'number' ? args.permission : undefined,
@@ -4012,16 +4014,17 @@ export class QQWorld implements World {
       },
       handler: async (args, ctx) => {
         const action = String(args.action ?? '');
+        const failure = (text: string) => ({ text, failed: true as const, error: text });
         switch (action) {
           case 'add': {
             const text = String(args.text ?? '').trim();
             const whenStr = String(args.when ?? '').trim();
-            if (!text) return { error: 'text 不能为空' };
+            if (!text) return failure('text 不能为空');
             const when = parseWhen(whenStr);
             if (when == null) {
-              return { error: `无法解析时间："${whenStr}"。支持 ISO、HH:MM、明天 9:00、in 30m、30分钟后 等。` };
+              return failure(`无法解析时间："${whenStr}"。支持 ISO、HH:MM、明天 9:00、in 30m、30分钟后 等。`);
             }
-            if (when <= Date.now()) return { error: '这个时间已经过去了，请给一个未来的时间。' };
+            if (when <= Date.now()) return failure('这个时间已经过去了，请给一个未来的时间。');
             const address = typeof args.address === 'string' && args.address.trim() ? args.address.trim() : ctx.role;
             const scope = typeof args.scope === 'string' ? args.scope.trim() : '';
             const r = this.reminders.add(text, when, { address, scope });
@@ -4039,9 +4042,9 @@ export class QQWorld implements World {
           }
           case 'cancel': {
             const id = String(args.id ?? '').trim();
-            if (!id) return { error: 'id 不能为空' };
+            if (!id) return failure('id 不能为空');
             const ok = this.reminders.remove(id);
-            return ok ? { text: `已取消提醒 ${id}。`, ok: true, removed: id } : { error: `没找到 id=${id} 的提醒` };
+            return ok ? { text: `已取消提醒 ${id}。`, ok: true, removed: id } : failure(`没找到 id=${id} 的提醒`);
           }
           default:
             return `未知 action：「${action}」（支持 add/list/cancel）。`;
@@ -4442,7 +4445,7 @@ export class QQWorld implements World {
   }
 
   // ---- 控制台 ----
-  webUi(language: Language = 'zh'): WorldWebUiDecl {
+  webUi(language: Parameters<NonNullable<World['webUi']>>[0] = 'zh'): WorldWebUiDecl {
     const lamps: WorldLamp[] = [
       {
         label: 'NapCat 连接',
@@ -4868,7 +4871,7 @@ export class QQWorld implements World {
         // 否则未连接时返回 still-live 会每次关机都报一条假 P0，淹没真正的告警（用户 2026-10-31 反馈）。
         status: 'verified-ended' as const,
         detail: this.connected ? '已连接，停止后连接将关闭。' : '未连接，无外部状态需要结束。',
-        ...(this.connected ? { manualAction: '在 NapCat 中停止 OneBot 连接或关闭本扩展。' } : {}),
+        manualAction: this.connected ? '在 NapCat 中停止 OneBot 连接或关闭本扩展。' : '无需操作。',
       },
     ];
   }

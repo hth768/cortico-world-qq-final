@@ -175,7 +175,6 @@ function makePanel(m) {
         bar.appendChild(link);
         const restart = ui.button("\u91CD\u542F\u8FDE\u63A5", {
           size: "sm",
-          title: "\u6309\u5F53\u524D\u914D\u7F6E\u91CD\u5EFA OneBot \u8FDE\u63A5\uFF08\u6539\u5B8C\u8FDE\u63A5\u53C2\u6570\u70B9\u4E00\u4E0B\u5373\u53EF\u751F\u6548\uFF09",
           onClick: () => {
             restart.disabled = true;
             restart.textContent = "\u91CD\u542F\u4E2D\u2026";
@@ -197,6 +196,7 @@ function makePanel(m) {
             });
           }
         });
+        restart.title = "\u6309\u5F53\u524D\u914D\u7F6E\u91CD\u5EFA OneBot \u8FDE\u63A5\uFF08\u6539\u5B8C\u8FDE\u63A5\u53C2\u6570\u70B9\u4E00\u4E0B\u5373\u53EF\u751F\u6548\uFF09";
         bar.appendChild(restart);
         if (m.id === "general") {
           void ctx.invoke("getReverseToken", []).then((r) => {

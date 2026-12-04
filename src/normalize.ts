@@ -154,7 +154,7 @@ export function renderMarkdownSegments(content: string): string {
     .trim();
 }
 
-function formatMention(qq: string, name: string | undefined, selfId: number): string {
+function formatMention(qq: string | number, name: string | undefined, selfId: number): string {
   const id = Number(qq);
   if (id === selfId) return '@我';
   return name ? `@${name}` : `@${qq}`;

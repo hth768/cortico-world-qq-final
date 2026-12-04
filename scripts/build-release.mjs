@@ -22,7 +22,7 @@ const sourcePackage = JSON.parse(readFileSync(join(repo, 'package.json'), 'utf8'
 const releasePackage = {
   ...sourcePackage,
   main: './dist/index.js',
-  files: ['dist', 'describe.json', 'README.md', 'CHANGELOG.md', 'ENV_PROMPT.md', 'asr_sidecar.py', 'LICENSE'],
+  files: ['src', 'dist', 'describe.json', 'README.md', 'CHANGELOG.md', 'ENV_PROMPT.md', 'asr_sidecar.py', 'LICENSE'],
 };
 delete releasePackage.scripts;
 writeFileSync(join(output, 'package.json'), `${JSON.stringify(releasePackage, null, 2)}\n`, 'utf8');
@@ -30,6 +30,7 @@ writeFileSync(join(output, 'package.json'), `${JSON.stringify(releasePackage, nu
 for (const file of ['describe.json', 'README.md', 'CHANGELOG.md', 'ENV_PROMPT.md', 'asr_sidecar.py', 'LICENSE']) {
   cpSync(join(repo, file), join(output, file));
 }
+cpSync(join(repo, 'src'), join(output, 'src'), { recursive: true });
 for (const file of ['console.js', 'console.css']) {
   cpSync(join(repo, 'dist', file), join(output, 'dist', file));
 }

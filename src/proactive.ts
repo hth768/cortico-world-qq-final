@@ -76,7 +76,7 @@ export function inRange(start: string, end: string): boolean {
   return cur >= s || cur < e;
 }
 
-function routineSegment(cfg: RoutineConfig): string {
+function routineSegment(cfg: RoutineConfig): string | null {
   const parts: string[] = [];
   if (cfg.enabled) {
     parts.push(`你的作息：约 ${cfg.sleepStart}–${cfg.sleepEnd} 睡眠（睡眠段不主动冒泡），约 ${cfg.lazyStart}–${cfg.lazyEnd} 午休（午休段语气可以随意点，但别太长）。`);

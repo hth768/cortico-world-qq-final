@@ -42,6 +42,7 @@ bot 通过一个工具 `qq_inbox` 按参数操作：
 - `qq_inbox(action=read, conversation="group:群号", order="newest", limit=20)` 按时间正序返回最新一页；整页读取成功后跳过更早积压，并返回 `skipped`、`skippedFrom`、`skippedTo`。读取中断时保留尚未处理的条目。
 - `qq_inbox(action=clear, conversation="group:群号")` 清空一个会话，`conversation="all"` 清空全部，只返回计数；清空同时取消该会话待执行的输入节流投递。
 - `qq_history` 查询本地已投递、已查收归档的记录；积压未读可通过 `qq_inbox` 查看。
+- `mentionOnlyGroups` 默认留空。将普通监听名单外的群号填入“仅接收点名提醒的群”，即可收到 @机器人、戳机器人或命中唤醒关键词的只读提醒。可把机器人的名字加入唤醒词。不会下载这些群的附件或开放发言权限。主动查收或暂停期间忽略这些提醒。要停止接收所有群消息，请同时清空 `groups` 和 `mentionOnlyGroups`。
 - `triggerKeywords` 设置混合模式唤醒词，支持数组或逗号/换行分隔，默认空；`replyWake` 开启后可由引用本扩展已记录的自发消息唤醒，默认关闭。
 - `historyBackfillLimit` 控制唤醒时附带多少条自上次投递以来的群聊文字，默认 0 关闭，建议 20。缓冲最多 200 条，每条附带文字最多 2000 字符；媒体在片段中以占位表示，可通过未读查收处理附件。
 - `inputMinIntervalSec` 设置同群输入投递的最小间隔，默认 0 关闭。间隔内的召唤先入未读箱，到期投递最后一条召唤及新近文字，最多 `inputMaxMessagesPerWindow` 条（默认 20）。私聊实时投递；主动模式完全由查收工具取件。被附带的历史文字仍可在未读箱查收。
@@ -332,7 +333,7 @@ interface VoiceProvider {
 - `qq_reminder（action=cancel）`：取消一条提醒（`id` 或 `all=true` 取消全部）。
 - `qq_qzone（action=post）`：发表 QQ 空间动态（说说）。参数 `content`（正文，必填，由模型自行生成后传入）、`topic`（话题）、`images`（附图数组，支持公开 HTTP(S)、base64://、图片 data URI 和库内标记，例如 `images: ["[图片:封面.png]", "[表情包:微笑.gif]"]`；本地图支持 PNG/JPEG/GIF/WebP，内联数据合计上限 8 MiB。任一张无效则不发布，显式空数组表示纯文字）、`permission`（可见权限 `ugc_right`，默认 1=公开）。后台自动冒泡由 `qzone.tickSec`/`chancePerTick` 触发主模型生成并发布，工具本身不自动生成文案。
 - `qq_qzone（action=delete）`：删除指定 `tid` 的动态。
-- `qq_qzone（action=reply）`：对某条动态发表评论（`tid` + `content`，`comment_id` 可留空；NapCat/SnowLuma 仅支持对整个动态评论，不支持按评论楼中楼回复。要回复某条评论时，在 `content` 里 @对方昵称 发在该动态下即可）。
+- `qq_qzone（action=reply）` 用 `tid` 和 `content` 发表评论。评论好友动态时还须传入 `feeds` 返回的动态作者 `uin`。协议端支持楼中楼时，可从 `detail` 取出父评论的 `comment_id` 和作者 `comment_uin`，成对传入。
 - `qq_qzone（action=detail）`：查看一条动态的详情与全部评论（`tid` + `uin`=动态作者 QQ 号，均来自 `feeds` 返回；自家动态 `uin` 可省略）。评论已规整为 `{commentId, uin, name, time, content, replies[]}`，内联 @ 标记转为可读的 `@昵称(uin:xxx)`；模型拿到评论者 uin 后用 `action=reply` + content 里 @对方 即可回复。依赖 SnowLuma `get_qzone_msg_detail`（NapCat 不一定提供，失败会返回 error）。
 - `qq_qzone（action=feeds）`：拉取 QQ 空间好友动态（feed）列表（`num`，默认 5）。返回每条动态的 `tid`（=feed 句柄 `key`）、`uin`、`nickname`、`time`、`text`（HTML 已剥为纯文本）；把 `tid`/`uin` 传给 `action=detail` 看评论、传给 `action=reply` 发评论。
 - `qq_qzone（action=status）`：返回空间功能开关、今日已发数/配额、待回评等状态。
@@ -409,7 +410,7 @@ interface VoiceProvider {
 - 运行期间外部更新 `<dataDir>/file-index.json` 后，下次文件库查询、发送或保存会同步变更。手动导入需同时放入哈希命名的实体文件和对应索引条目，索引为 JSON 数组，建议通过临时文件重命名完成写入。外部修改会与尚未保存的本地修改按字段合并，同字段冲突时本地值优先，本地待删除条目保持删除。索引暂不可读时保留内存资料并暂停写回，修复后再次访问文件库即可恢复同步。列表实时检查文件是否存在，仅放入目录而未登记索引的文件不会自动入库。
 
 - `qq_sticker(action=save, conv, message_id, index=1)`：从指定会话已接收的最近 50 条媒体消息（全局缓存，重启清空）中保存一张图，可传 label/tag/usage，不必开启自动收藏。`qq_sticker(action=delete, file)` 按完整文件名同时删除本地文件和索引，不删除 QQ 收藏表情。
-- `qq_sticker_stats`：查看已自动收藏的表情包统计——总数（及其中已同步到 QQ 收藏表情的张数）、按情感分布、最近若干条（含情感/用处/标签/文件名）。想给 QQ 回复发表情包图片时，**先调本工具拿到真实文件名**（返回里形如 `[表情包:xxx.jpg]`），再把整段 `[表情包:文件名]` 写进回复文本即可自动发出；不要编造不存在的文件名。
+- `qq_sticker_stats`：查看已自动收藏的表情包统计——总数（及其中已同步到 QQ 收藏表情的张数）、按情感分布、从全库轮换选出的候选（含情感、用处、标签和文件名）。轮换位置随重启重置，传 `order=recent` 可按最近收藏排序。想给 QQ 回复发表情包图片时，**先调本工具拿到真实文件名**（返回里形如 `[表情包:xxx.jpg]`），再把整段 `[表情包:文件名]` 写进回复文本即可自动发出；不要编造不存在的文件名。
 - `qq_sticker_to_favorites`：把已收藏但还没进 QQ 收藏表情的表情包（开启开关前攒下的历史表情）批量补推到登录账号的 QQ「收藏表情」（custom face），让你能在 QQ 客户端里直接看到/使用。需先在设置开启「同步到 QQ 收藏表情」，且协议端支持 `add_custom_face`（如 SnowLuma）。
 - `qq_sticker_tag`：修改某张已收藏表情包的标注——情感 `emotion` / 用处 `usage` / 短标签 `tag` / 显示名 `label`（只传想改的字段），改完立即持久化保存。自动标注不准（如情感是「未知」）或想按自己的习惯整理表情库时用它；先用 `qq_sticker_stats` 拿到真实文件名再调用。
 - `qq_set_nickname` 修改机器人当前登录账号的 QQ 昵称。例如「把你的 QQ 昵称改成小满🌙」。协议端需支持 `set_qq_profile`。修改成功后，AI 的 QQ 身份信息会同步显示新昵称。
@@ -483,14 +484,14 @@ npm 安装包以 `dist/index.js` 为入口，不包含 `src/` 是预期行为。
 - 每张卡片在已展开的消息中依次处理最多 6 张图片、2 个视频，附件合计最多 16 MiB。支持 OneBot 返回的 QQ 媒体下载链接，只有文件标识时会向协议端查询。链接失效、无法取回、超限的媒体在原位置标注。内层嵌套转发保留占位。
 - **合并转发消息（不伪造身份）**：`qq_forward_by_id` 工具可按消息编号把本 bot 已接收/发出的多条消息合成**一张**合并转发卡片发出（卡片由本 bot 发出，node 身份只能是 bot 自己；卡片内每条消息用文本标注原始发送者昵称+QQ号并保留原文内容，不伪造任何身份）。需先开启设置 `worlds.qqbot.forwardByMessageId`（默认关闭），且仅能转发本 bot 本地记录内、属于目标会话的消息编号；依赖 OneBot 的 `send_forward_msg` 与 `get_msg`（NapCat/Lagrange/SnowLuma 等主流 OneBot v11 实现大多支持）。受 OneBot 限制，合并卡片无法把 node 身份设成原始发送者，故用「文本标注来源」保留出处。
 - 群成员名片为空时尝试补一次 `get_group_member_info`，但离线名片仍以 NapCat 推送为准。
-- 引用回复走实时 `get_msg`（与 fat-fish 一致），需要 NapCat 暴露该 API；引用库外消息也能正确拉取。
+- 接收引用时只读取当前账号、当前会话的本地原文。每个插件实例在内存中保留最近 2000 条快照，单条最多 4000 字和 8 张图片引用。原文缺失、编号冲突、重启或引用超时会显示“原消息不可用”。`replyMaxGapSec` 默认 600 秒，设为 0 可取消时间限制。
 - 表情包图片通过 `[表情包:文件名]` 发送，文件需放在 `emojiDir` 配置目录（默认 `<dataDir>/emoji`）。文件名会先精确匹配；漏写或写错 `.gif`/`.png`/`.jpg`/`.jpeg`/`.webp` 扩展名时会自动尝试修正，先查收藏目录，再查表情包目录；仍找不到则整条不发送，回执和日志提示原因。
 - 远程协议端（NapCat/SnowLuma 不在桌宠本机）发送表情包或图片时，`imageTransport=auto` 会把本地文件内联为 `base64://`，避免协议端因无法读取桌面端路径而报 `ENOENT`；同机部署可继续使用本地路径。
 - 中文表情名（如 `[旺柴]`/`[笑哭]`）按 fat-fish 的 `FACE_MAP` 映射到 face id；未知方括号文本原样保留。
 - 系统表情标记 `[表情22：白眼]` / `[表情22:白眼]`（数字为 QQ face id，支持全角/半角冒号与可选空格）会被解析成真正的 `face` 段发送。早期版本只认半角冒号，bot 照着入站的全角冒号写法输出时会变成"不存在的表情"文本，已于 0.1.8 修复。
 - 辅助视觉默认关闭。开启需自备一个 OpenAI 兼容 VLM 服务：在配置里填好 `vision.endpoint` / `vision.apiKeySecret` / `vision.model` 三项（密钥值放部署密钥库）。注意这与默认开启的「图片作为模型附件」是**两条看图的路**，同时开会重复花钱——主模型本身能看图时，关掉辅助视觉即可。
 - QQ 空间功能依赖 NapCat/SnowLuma 的 `send_qzone_msg` / `delete_qzone_msg` / `get_qzone_feeds` / `comment_qzone`；部分协议端版本未暴露空间 API，开启后调用会失败（可在控制台看错误）。
-- 回评 action 名（NapCat/SnowLuma 为 `comment_qzone`，留 `auto` 即用内置默认）按版本不同可能变化，失败请在控制台改 `qzone.commentAction`。
+- 评论失败或结果不明确时，先用 `detail` 核对是否已发表、作者和动态编号是否匹配，避免重复发布。只有协议端使用其他接口名时才调整 `qzone.commentAction`。
 - `qq_qzone（action=feeds）` 返回好友动态正文（不含评论）；用 `action=detail`（`tid`+`uin`）拉取单条动态的全部评论——走 SnowLuma 的 `get_qzone_msg_detail`（用户实测可用；NapCat 不一定提供该接口，失败时 detail 会返回 error 提示）。feed 句柄字段在协议端叫 `key`，本扩展已映射为工具里的 `tid`。
 - 动态/评论文案由主模型（部署的 provider）生成，无独立配置项；开启自动动态/自动评论只需在控制台打开对应开关（需重启生效），由后台 tick / 评论事件触发主模型经本工具发布。
 
