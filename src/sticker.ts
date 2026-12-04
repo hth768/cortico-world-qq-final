@@ -136,6 +136,20 @@ export class StickerStore {
     this.save();
   }
 
+  // 用稳定的内容哈希轮换，重复收到同一张图不会把较早的收藏挤出候选。
+  private lastSuggestedHash = '';
+
+  suggest(limit: number): StickerMeta[] {
+    const all = [...this.meta.values()].filter(m => this.indexedFiles.available(m))
+      .sort((a, b) => a.hash.localeCompare(b.hash));
+    if (!all.length) return [];
+    const start = Math.max(0, all.findIndex(m => m.hash > this.lastSuggestedHash));
+    const result = Array.from({ length: Math.min(limit, all.length) }, (_, i) => all[(start + i) % all.length]);
+    // 整个库都能放下时，也轮换首项。
+    if (result.length) this.lastSuggestedHash = result[result.length === all.length ? 0 : result.length - 1].hash;
+    return result;
+  }
+
   /** 统计 + 最近列表，供 qq_sticker_stats 工具与控制台自查。 */
   stats(limit = 10): { total: number; byEmotion: Record<string, number>; synced: number; recent: StickerMeta[] } {
     const byEmotion: Record<string, number> = {};
@@ -145,7 +159,7 @@ export class StickerStore {
       byEmotion[m.emotion] = (byEmotion[m.emotion] ?? 0) + 1;
       if (m.emojiId) synced++;
     }
-    const recent = [...this.meta.values()].filter(m => this.indexedFiles.available(m))
+    const recent = limit <= 0 ? [] : [...this.meta.values()].filter(m => this.indexedFiles.available(m))
       .sort((a, b) => b.lastSeen - a.lastSeen)
       .slice(0, limit);
     return { total: this.size, byEmotion, synced, recent };
@@ -395,7 +409,7 @@ export class StickerStore {
     if (bytes[0] === 0xff && bytes[1] === 0xd8) return '.jpg';
     if (bytes[0] === 0x89 && bytes[1] === 0x50) return '.png';
     if (bytes[0] === 0x47 && bytes[1] === 0x49) return '.gif';
-    if (bytes.length >= 12 && bytes.slice(0, 4).toString('hex') === '52494646') return '.webp';
+    if (bytes.length >= 12 && Buffer.from(bytes.subarray(0, 4)).toString('hex') === '52494646') return '.webp';
     return '.img';
   }
 

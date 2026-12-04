@@ -54,3 +54,34 @@ test('normalizeConfig vision 缺省 model 存在', () => {
   assert.equal(out.vision.videoMaxSegments, 12);
   assert.equal(out.vision.videoAudioEnabled, true);
 });
+
+test('设置面板用明文多行输入中文唤醒词，提交后保留表单和密钥遮罩', async t => {
+  const { default: bundle } = await import('../src/console/client.ts');
+  const old = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  const el = () => ({style:{}, appendChild() {}, replaceChildren() {}});
+  Object.defineProperty(globalThis, 'document', {configurable:true, value:{createElement:el}});
+  t.after(() => {
+    if (old) Object.defineProperty(globalThis, 'document', old);
+    else Reflect.deleteProperty(globalThis, 'document');
+  });
+  const fields: any[] = [];
+  const writes: unknown[] = [];
+  const keyword = 'worlds.qqbot.triggerKeywords';
+  const input = (kind:string) => (opts:any) => { fields.push({kind,...opts}); return el(); };
+  bundle.panels.patch.mount({
+    root:el(), ui:{sheet:()=>({body:el(),el:el()}), textarea:input('multiline'), input:input('line'), toast() {}},
+    invoke:async () => ({values:{[keyword]:['小鱼']}, properties:[
+      {type:'string',key:keyword,title:'唤醒关键词'},
+      {type:'string',key:'worlds.qqbot.token',title:'OneBot Token',description:'x'.repeat(100)},
+    ]}),
+    setConfig:async (_:string, patch:unknown) => { writes.push(patch); },
+  } as any);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(fields[0].kind, 'multiline');
+  assert.equal(fields[0].value, '小鱼');
+  assert.equal(fields[1].type, 'password');
+  fields[0].onChange('小鱼\n你好');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(writes, [{[keyword]:'小鱼\n你好'}]);
+  assert.equal(fields.length, 2);
+});

@@ -14,6 +14,8 @@
  *  是否发语音由主模型在 qq_send 的 voice 参数中直接决定，不再调用额外的语义判定模型。
  */
 import { writeFileSync, existsSync, mkdirSync } from 'node:fs';
+import { isPublicHttpUrl } from './file-store.ts';
+import { downloadBytes } from './download.ts';
 import { spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -75,7 +77,7 @@ export interface RecordSeg {
 
 /** 收语音的上下文。 */
 export interface VoiceTranscribeCtx {
-  seg: { type: string; data?: { url?: string } };
+  seg: { type: string; data?: { url?: string; file?: string } };
   messageId: number | undefined;
   driver: VoiceDriver;
   cfg: RuntimeVoiceCfg;
@@ -404,8 +406,6 @@ registerVoiceProvider(voxcpmProvider);
  *  - 服务契约：POST {transcribeUrl}/asr，请求体为 WAV 字节（content-type: audio/wav），
  *    返回 JSON { text: "..." }。识别失败/超时一律回退，绝不阻塞消息。
  * ------------------------------------------------------------------ */
-// 已试通的 ffmpeg（试通一个就记住，免得每条语音都从头试候选）。
-let resolvedFfmpeg: string | null = null;
 // 解码告警节流：避免每条语音都打、也避免只打一次后彻底静默（原 ffmpegWarned 一次性开关的坑）。
 let lastDecodeWarnTs = 0;
 function throttledDecodeWarn(log: VoiceLog | undefined, msg: string): void {
@@ -487,15 +487,17 @@ async function silkToWav(bytes: Uint8Array): Promise<Uint8Array | null> {
  *  - 非 SILK 的通用格式（AMR/MP3 等）才交给 ffmpeg 解码；
  *  - 下载失败 / 解码失败都如实告警（不再误导用户去查 ffmpeg 路径）。
  */
-async function decodeToWav(url: string, candidates: string[], timeoutMs: number, log?: VoiceLog): Promise<Uint8Array | null> {
-  const qqCdn = isQqVoiceUrl(url);
-  const downloaded = qqCdn ? await fetchQqVoiceBytes(url, timeoutMs) : null;
-  if (qqCdn && !downloaded) {
+export async function decodeToWav(url: string, candidates: string[], timeoutMs: number, log?: VoiceLog): Promise<Uint8Array | null> {
+  if (!isPublicHttpUrl(url)) return null;
+  const downloaded = isQqVoiceUrl(url)
+    ? await fetchQqVoiceBytes(url, timeoutMs)
+    : await downloadBytes(url, 32 * 1024 * 1024, Math.min(timeoutMs, 20_000), 'error');
+  if (!downloaded?.byteLength) {
     throttledDecodeWarn(log, 'QQ 语音下载失败（CDN 不可达/超时/非 2xx），识别服务未调用');
     return null;
   }
   // QQ 语音是 SILK_V3：优先内置解码，不依赖 ffmpeg。
-  if (downloaded && looksLikeSilk(downloaded)) {
+  if (looksLikeSilk(downloaded)) {
     const wav = await silkToWav(downloaded);
     if (wav) return wav;
     throttledDecodeWarn(log, 'SILK 语音解码失败：内置 silk-wasm 解码失败（ffmpeg 也不支持 SILK_V3），识别服务未调用');
@@ -508,29 +510,30 @@ async function decodeToWav(url: string, candidates: string[], timeoutMs: number,
   }
   const tryOne = (idx: number): Promise<Uint8Array | null> => {
     if (idx >= candidates.length) return Promise.resolve(null);
-    const bin = resolvedFfmpeg ?? candidates[idx];
+    const bin = candidates[idx];
     return new Promise((resolve) => {
       let settled = false;
       const fail = () => { if (!settled) { settled = true; void tryOne(idx + 1).then(resolve); } };
       let proc: ReturnType<typeof spawn> | null = null;
       try {
-        proc = spawn(bin, ['-y', '-i', downloaded ? 'pipe:0' : url, '-f', 'wav', '-ac', '1', '-ar', '16000', 'pipe:1'], {
-          stdio: [downloaded ? 'pipe' : 'ignore', 'pipe', 'ignore'],
+        proc = spawn(bin, ['-protocol_whitelist', 'pipe', '-i', 'pipe:0', '-vn', '-f', 'wav', '-ac', '1', '-ar', '16000', 'pipe:1'], {
+          stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true,
         });
-        if (downloaded) {
-          proc.stdin?.on('error', () => {});
-          proc.stdin?.end(downloaded);
-        }
+        proc.stdin?.on('error', () => {});
+        proc.stdin?.end(downloaded);
         const chunks: Buffer[] = [];
-        proc.stdout?.on('data', (d) => chunks.push(d as Buffer));
+        let size = 0;
+        proc.stdout?.on('data', (d: Buffer) => {
+          if ((size += d.length) > 32 * 1024 * 1024) { proc?.kill(); return; }
+          chunks.push(d);
+        });
         proc.on('error', fail);
         const t = setTimeout(() => { try { proc?.kill(); } catch { /* noop */ } fail(); }, timeoutMs);
         proc.on('close', (code) => {
           clearTimeout(t);
           if (settled) return;
-          if (code === 0 && chunks.length) {
+          if (code === 0 && chunks.length && size <= 32 * 1024 * 1024) {
             settled = true;
-            if (!resolvedFfmpeg) resolvedFfmpeg = bin;
             resolve(Buffer.concat(chunks));
           } else fail();
         });
@@ -545,7 +548,7 @@ async function transcribeViaService(ctx: VoiceTranscribeCtx): Promise<string | n
   const { cfg, seg, log } = ctx;
   const base = (cfg.transcribeUrl || '').trim();
   if (!base) return null;
-  const url = seg?.data?.url;
+  const url = [seg?.data?.url, seg?.data?.file].find(v => v && isPublicHttpUrl(v));
   if (!url) return null;
   const wav = await decodeToWav(url, cfg.ffmpegCandidates, cfg.transcribeTimeout, log);
   if (!wav) return null; // decodeToWav 内部已对各类失败打出准确告警（SILK / ffmpeg / 下载）
@@ -597,7 +600,7 @@ export async function transcribeAudioBytes(bytes: Uint8Array, cfg: RuntimeVoiceC
  * ------------------------------------------------------------------ */
 /** 收：把一条 record 段转成文字。返回 null 表示无可用文字（调用方应回退音频 blob）。 */
 export async function transcribeRecord(
-  seg: { type: string; data?: { url?: string } },
+  seg: { type: string; data?: { url?: string; file?: string } },
   messageId: number | undefined,
   driver: VoiceDriver,
   cfg: RuntimeVoiceCfg,

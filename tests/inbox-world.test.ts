@@ -335,6 +335,7 @@ test('群内成功发送后，冒泡按群跳过且不扣配额，冷却跨重�
   await speaker.tick();
   assert.deepEqual(f.events.filter(e => e.type === 'qq.proactive').map(e => e.senderKey), [b]);
   assert.equal(speaker.status().dailyCount, 1);
+  assert.equal(speaker.anyFirstMessageSent(), true, '首次发起后退出预热概率');
   f.config.proactive.minGapMin = 0;
   assert.ok(speaker.canSpeak({ address: a, kind: 'group' }));
   f.config.proactive.minGapMin = 30;
@@ -450,12 +451,14 @@ test('手动收藏指定消息的第 N 张图片，与自动收藏去重、标�
   f.world.stickerDirAbs = storeDir;
   f.world.emojiDirAbs = join(dir, 'legacy');
   mkdirSync(f.world.emojiDirAbs);
-  writeFileSync(join(f.world.emojiDirAbs, 'legacy.gif'), 'GIF89a');
+  const gif = await sharp({ create: { width: 2, height: 2, channels: 3, background: 'red' } }).gif().toBuffer();
+  mkdirSync(join(f.world.emojiDirAbs, '旧'));
+  writeFileSync(join(f.world.emojiDirAbs, '旧', 'legacy.gif'), gif);
   f.config.sticker.enabled = false;
   const downloads: string[] = [];
   t.mock.method(globalThis, 'fetch', async (input: string) => {
     downloads.push(String(input));
-    return new Response(Buffer.from('GIF89a'));
+    return new Response(gif);
   });
   const media = [{ type: 'sticker', data: { url: 'https://cdn.example/a.gif' } }, { type: 'sticker', data: { url: 'https://cdn.example/b.gif' } }];
   await f.deliver(message(77, { message: media }));
@@ -478,11 +481,24 @@ test('手动收藏指定消息的第 N 张图片，与自动收藏去重、标�
   const sent: any[] = [];
   f.world.driver.callApi = async (_: string, args: any) => { sent.push(...args.message); return {message_id: 456}; };
   await f.world.sendTo('private:23456', `[表情包:${m.file}]`);
-  await f.world.sendTo('private:23456', '[表情包:legacy.gif]');
-  assert.deepEqual(sent.map(s=>s.data.file), ['base64://R0lGODlh','base64://R0lGODlh']);
+  await f.world.sendTo('private:23456', '[表情包:旧/legacy.gif]');
+  assert.equal(sent.length, 2);
+  for (const seg of sent) {
+    assert.equal(seg.data.file, 'base64://' + gif.toString('base64'));
+    assert.equal(seg.data.sub_type, 1);
+  }
   const failure = await f.world.sendTo('private:23456', '看看[表情包:missing.gif]');
   assert.match(failure, /未发送/);
   assert.equal(sent.length, 2);
+  f.world.imageDirAbs = f.world.emojiDirAbs;
+  writeFileSync(join(f.world.imageDirAbs, 'bad.gif'), 'GIF89a');
+  for (const marker of ['[表情包:bad.gif]', '[图片:bad.gif]']) {
+    assert.match(await f.world.sendTo('private:23456', '前文。' + marker), /未发送.*损坏/);
+  }
+  assert.equal(sent.length, 2);
+  await f.world.sendTo('private:23456', '[图片:旧/legacy.gif]');
+  assert.equal(sent[2].type, 'image');
+  assert.equal(sent[2].data.sub_type, undefined);
   await invoke({action:'delete',file:'../'+m.file});
   assert.equal(store.size, 1);
   assert.match(await invoke({action:'delete',file:m.file}), /已删除/);
@@ -502,6 +518,45 @@ test('跨天查收与聚合私聊：正文显示每条原消息的 ISO 时间及
   await new Promise(r=>setTimeout(r,150));
   assert.equal(p.events.length, 1);
   assert.match(p.events[0].text,/2026-11-06T23:59:59\.000\+08:00[\s\S]+2026-11-07T00:00:00\.000\+08:00/);
+});
+
+test('空间评论区分贴主与父评论作者，参数缺失、协议失败或未确认时不重发', async t => {
+  const f = fixture(t, 'active', { qzone: { enabled: true } });
+  f.world.initQzone();
+  const tool = f.world.tools().find((v: any) => v.name === 'qq_qzone');
+  const calls: any[] = [];
+  let result: any = { comment_id: '' };
+  f.world.driver.callApi = async (name: string, params: unknown) => {
+    calls.push([name, params]);
+    if (result instanceof Error) throw result;
+    return result;
+  };
+  const reply = (args = {}) => tool.handler({ action: 'reply', tid: 'abc', content: '你好', ...args }, {});
+  const body = { tid: 'abc', content: '你好' };
+  assert.match(await reply({ uin: 23456 }), /已对动态/);
+  assert.deepEqual(calls.pop(), ['comment_qzone', { ...body, target_uin: 23456 }]);
+  assert.match(await reply(), /已对动态/);
+  assert.deepEqual(calls.pop(), ['comment_qzone', body]);
+  for (const args of [{ uin: 0 }, { uin: 'abc' }, { comment_id: '0' }, { comment_uin: 34567 }]) {
+    assert.match(await reply(args), /失败/);
+  }
+  assert.equal(calls.length, 0);
+  const thread = { uin: '23456', comment_id: '0', comment_uin: 34567 };
+  assert.match(await reply(thread), /未确认.*勿自动重试/);
+  result = { comment_id: '1', parent_comment_id: '0', parent_comment_uin: 34567 };
+  assert.match(await reply(thread), /已回复/);
+  assert.deepEqual(calls[1], ['comment_qzone', { ...body, target_uin: 23456, comment_id: '0', comment_uin: 34567 }]);
+  result = new Error('retcode=100');
+  assert.match(await reply({ uin: 23456 }), /retcode=100.*勿自动重试.*贴主 uin.*权限/);
+  assert.equal(calls.length, 3);
+  result = { comments: [{ comment_id: '0', uin: 34567, name: '好友', content: '正文' }] };
+  const detail = await tool.handler({ action: 'detail', tid: 'abc', uin: 23456 }, {});
+  assert.match(detail, /comment_uin:34567, comment_id:0/);
+  assert.deepEqual(calls.pop(), ['get_qzone_msg_detail', { tid: 'abc', target_uin: 23456 }]);
+  f.world.config.qzone.commentAction = 'custom_comment';
+  result = { comment_id: '2' };
+  await reply({ uin: 23456 });
+  assert.deepEqual(calls.pop(), ['custom_comment', { ...body, target_uin: 23456 }]);
 });
 
 test('空友爱看开关热生效，已注册工具与在途读取遵守当前设置', async t => {
@@ -679,7 +734,7 @@ test('升级：新目录优先，只恢复本部署索引匹配的旧文件，�
   const absoluteVideos = join(pkg,'custom-videos');
   const f = fixture(t,'active',{vision:{...QQ_DEFAULTS.vision, videoDir:absoluteVideos}, asr:{...QQ_DEFAULTS.asr,mode:'off'}, sendIntervalMs:0},pkg);
   const w = f.world, dir = w.dataDir;
-  const current = Buffer.from('GIF89a-current'), previous = Buffer.from('GIF89a-legacy'), lost = Buffer.from('GIF89a-missing');
+  const current = Buffer.from('GIF89a-current'), previous = Buffer.from('GIF89a-legacy'), lost = await sharp({ create: { width: 2, height: 2, channels: 3, background: 'blue' } }).gif().toBuffer();
   const meta = (kind: string, bytes: Buffer) => {
     const hash=createHash('sha256').update(bytes).digest('hex');
     return {hash,file:`${kind}-${hash.slice(0,16)}.gif`,ext:'.gif',size:bytes.length,label:'保留标注',count:1,sources:[],emotion:'开心',lastSeen:1};
@@ -712,6 +767,13 @@ test('升级：新目录优先，只恢复本部署索引匹配的旧文件，�
   w.stickers.fetchBytes=async()=>lost;
   assert.equal((await w.stickers.saveOne('https://example.org/lost.gif','private:23456',{})).label,'保留标注');
   assert.equal(w.stickers.stats().total,3);
+  const stats = w.tools().find((x: any) => x.name === 'qq_sticker_stats');
+  const candidates = new Set<string>();
+  for (let i = 0; i < 3; i++) {
+    candidates.add(await stats.handler({ limit: 1 }, {}));
+    assert.match(await stats.handler({ order: 'recent', limit: 1 }, {}), /最近/);
+  }
+  assert.equal(candidates.size, 3);
   assert.match(await w.sendTo('private:23456',`[表情包:${m.file}]`),/发送 1\/1/);
   const sent: any[] = [];
   w.driver.callApi=async (_: string,args: any)=>{sent.push(...args.message);return {message_id:111};};
@@ -818,11 +880,6 @@ test('头像工具按引用原消息与图片序号选图，准确区分 image �
     writeFileSync(join(path, '同名.png'), bytes);
   }
   f.world.driver.callApi = async (action: string, params: any) => {
-    if (action === 'get_msg') {
-      assert.equal(params.message_id, -59);
-      return { message_type: 'group', group_id: 12345, sender: { nickname: '用户' },
-        message: ['one', 'two'].map(name => ({ type: 'image', data: { url: 'https://example.org/' + name } })) };
-    }
     assert.equal(action, 'set_qq_avatar');
     assert.match(params.file, /^base64:\/\//);
     const meta = await sharp(Buffer.from(params.file.slice(9), 'base64')).metadata();
@@ -831,6 +888,9 @@ test('头像工具按引用原消息与图片序号选图，准确区分 image �
     return null;
   };
   f.world.fetchBytes = async (url: string) => url.endsWith('/two') ? blue : red;
+  await f.deliver(message(-59, {message: ['one', 'two'].map(name =>
+    ({ type: 'image', data: { url: 'https://example.org/' + name } })) }));
+  f.events.length = 0;
   await f.deliver(message(71, { message: [{ type: 'reply', data: { id: '-59' } }, { type: 'text', data: { text: '用第二张换头像' } }] }));
   assert.match(f.events[0].text, /原消息 #-59/);
   const quoted = { action: 'set', source: 'quoted', conv: 'group:12345', message_id: -59, index: 2 };
@@ -862,7 +922,6 @@ test('长图分段为合法 JPEG，引用图片也走相同处理', async (t) =>
     assert.ok(meta.width!<=2048 && meta.height!<=2048);
     assert.equal(blob.mime,'image/jpeg');
   }
-  f.world.driver.callApi=async()=>({sender:{user_id:23456},message:[{type:'image',data:{url:'https://example.com/long.png'}}]});
   assert.equal((await f.world.resolveQuoted(1, { kind: 'group', address: 'group:12345' })).blobs.length,4);
 });
 
@@ -1057,4 +1116,92 @@ test('实际 qq_send 拆句后 atPosition=tail 把 @ 放在末条文字末尾', 
   assert.equal(sent.length,2);
   assert.equal(sent[1].at(-1).type,'at');
   assert.equal(sent.flat().filter((s:any)=>s.type==='at').length,1);
+});
+
+
+test('引用只用同账号同会话收到的快照，编号复用后旧的排队引用不能改指新人', async t => {
+  const f = fixture(t, 'passive', {groups:[12345, 54321]});
+  let lookups = 0;
+  f.world.driver.callApi = async () => { lookups++; return {message: '错误原文'}; };
+  const reply = (id: number, time: number, patch = {}) => message(id, {time, message:[
+    {type:'reply',data:{id:'-19'}}, {type:'text',data:{text:'引用'}}], ...patch});
+  await f.deliver(message(-19,{time:100}));
+  const first = reply(20,101);
+  await f.deliver(first);
+  assert.match(f.events.at(-1).text,/外部正文--19/);
+  await f.deliver(reply(21,102,{group_id:54321}));
+  assert.match(f.events.at(-1).text,/原消息不可用/);
+  await f.deliver(message(-19,{time:103,message:'新的内容'}));
+  await f.deliver(reply(22,104));
+  assert.match(f.events.at(-1).text,/新的内容/);
+  const c = {address:'group:12345',kind:'group'};
+  const old = await f.world.resolveQuoted(-19,c,JSON.parse(JSON.stringify(first)));
+  assert.equal(old.userId,undefined);
+  assert.equal(old.text,'原消息不可用');
+  await f.deliver(reply(23,103+86400));
+  assert.match(f.events.at(-1).text,/原消息不可用/);
+  f.world.identity.selfId = 99999;
+  await f.deliver(reply(24,105,{self_id:99999}));
+  assert.match(f.events.at(-1).text,/原消息不可用/);
+  assert.equal(lookups,0);
+});
+
+test('引用缓存最多 2000 条，同秒编号碰撞拒绝猜测', async t => {
+  const f = fixture(t,'passive');
+  const c = {address:'group:12345',kind:'group'};
+  const add = (ev:any) => f.world.quotes.capture(c.address,ev,{userId:23456,name:'名字'},'UTC');
+  for(let i=1; i<=2001; i++) add(message(i));
+  assert.equal((await f.world.resolveQuoted(1,c)).text,'原消息不可用');
+  assert.match((await f.world.resolveQuoted(2,c)).text,/外部正文-2/);
+  add(message(2,{message:'其他原文'}));
+  assert.equal((await f.world.resolveQuoted(2,c)).text,'原消息不可用');
+});
+
+test('B站卡片保留视频链接和分P，去掉追踪参数，拒绝仿冒域名', async t => {
+  const f = fixture(t, 'passive');
+  for (const [i, url] of ['https://b23.tv/abc?t=foo', 'https://www.bilibili.com/video/BV1234567890?p=2&share=foo', 'https://b23.tv.evil.test/abc'].entries()) {
+    const data = JSON.stringify({ prompt: '[QQ小程序]', meta: { detail_1: { title: '哔哩哔哩', desc: '视频标题', qqdocurl: url } } });
+    await f.deliver(message(i+1, { message: [{type:'json', data:{data}}] }));
+  }
+  const text = f.events.map(e => e.text).join('\n');
+  assert.match(text, /视频标题 https:\/\/b23.tv\/abc/);
+  assert.match(text, /BV1234567890\?p=2/);
+  assert.match(text, /按标题搜索/);
+  assert.doesNotMatch(text, /evil.test|foo/);
+});
+
+test('名单外点名提醒须逐群开启，去重、不授权发送且遵守主动查收', async t => {
+  const f = fixture(t, 'passive', { triggerKeywords: ['小鱼'] });
+  const at = message(9, {group_id:78901, message:[{type:'at',data:{qq:10001}}]});
+  await f.deliver(at);
+  assert.equal(f.events.length, 0);
+  f.config.mentionOnlyGroups = [78901];
+  await f.deliver(at);
+  await f.deliver(at);
+  await f.deliver(message(10, {group_id:78901}));
+  await f.deliver(message(11, {group_id:78901,message:'小鱼你好'}));
+  const poke = {...at, post_type:'notice', notice_type:'notify', sub_type:'poke',target_id:10001};
+  await f.deliver({...poke,target_id:23456});
+  await f.deliver(poke);
+  assert.equal(f.events.length, 3);
+  assert.ok(f.events.every(e => e.type === 'qq.mention' && e.meta.readOnly));
+  assert.equal(f.world.isListened('group',78901), false);
+  f.config.receiveMode = 'active';
+  await f.deliver({...at,message_id:12});
+  assert.equal(f.events.length, 3);
+});
+
+test('同群并发发送不能穿过限速窗口，失败释放占用，其他群独立', async t => {
+  const f = fixture(t, 'passive', {groupSpeak:{enabled:true,maxPerWindow:1,windowSec:60}});
+  const w = f.world;
+  const a = 'group:12345';
+  const sent = async () => { w.recordGroupSpeak(a); return 'sent'; };
+  await assert.rejects(w.guardedSend(a, async () => { throw Error('offline'); }));
+  const pending = w.guardedSend(a, async () => {
+    assert.match(await w.guardedSend(a, sent), /正在发送/);
+    assert.equal(await w.guardedSend('group:2', async () => 'ok'), 'ok');
+    return sent();
+  });
+  assert.equal(await pending, 'sent');
+  assert.notEqual(await w.guardedSend(a, sent), 'sent');
 });

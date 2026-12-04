@@ -59,6 +59,7 @@ export interface QQWorldConfig {
   token: string;
   /** 监听中的群（fat-fish 的 GROUP_WHITELIST / 内置的 activeGroupIds）；控制台以空格/逗号分隔字符串编辑。 */
   groups: string | number[];
+  mentionOnlyGroups: string | number[];
   /** 监听中的私聊对方 QQ（activePrivatePeers）；同上，字符串或数组皆可。 */
   privates: string | number[];
   /** 私聊聚合窗口（ms），fat-fish PRIVATE_AGGREGATION_WINDOW。 */
@@ -353,6 +354,7 @@ export const QQ_DEFAULTS: QQWorldConfig = {
   // 不会退化成「无鉴权监听」。正向连接留空表示不校验。
   token: '',
   groups: [],
+  mentionOnlyGroups: [],
   privates: [],
   privateAggregationWindow: 0,
   receiveMode: 'hybrid',
@@ -572,6 +574,8 @@ export const QQ_CONFIG_GROUP: ConfigGroup = {
       'worlds.qqbot.wsPort': { type: 'integer', title: '反向监听端口', minimum: 1, maximum: 65535, 'x-hot': false, description: '需与协议端「设置反向客户端」里填的端口一致（出厂默认 8080）。' },
       'worlds.qqbot.wsPath': { type: 'string', title: '反向监听路径', 'x-hot': false, description: '需与协议端「设置反向客户端」里填的路径一致，默认 /onebot/v11/ws。注意结尾的 /ws 不能少。' },
       'worlds.qqbot.token': { type: 'string', title: 'OneBot Token', 'x-hot': false, description: '【反向连接必填】桌宠启动时会自动生成一串随机 Token 并保存到 dataDir/reverse-token.txt（跨重启不变），就显示在下方输入框里。把它整串复制到协议端「设置反向客户端」的鉴权 Token，然后在协议端点「保存连接」，即可连上。仅当连接模式为 forward（正向）时，才改填协议端「设置正向服务器」里那个 Token。' },
+      'worlds.qqbot.replyMaxGapSec': { type: 'integer', title: '可引用原消息的最长间隔（秒）', 'x-hot': true, minimum: 0, description: '默认 600 秒。0 表示不限制时间，仍只使用本次运行保存的最近 2000 条本地快照。' },
+      'worlds.qqbot.mentionOnlyGroups': { type: 'string', title: '仅接收点名提醒的群', 'x-hot': true, description: '填写普通监听名单外的群号。仅接收 @机器人、正文包含唤醒关键词或戳机器人的文字提醒，不授权发言。主动查收和暂停期间忽略。留空关闭。' },
       'worlds.qqbot.groups': { type: 'string', title: '监听群', 'x-hot': true, description: '监听的群号，用空格或逗号分隔；空=不监听任何群（白名单模式，与私聊一致）。改完即时生效，不用重启。' },
       'worlds.qqbot.privates': { type: 'string', title: '监听私聊', 'x-hot': true, description: '监听的私聊对方 QQ 号，用空格或逗号分隔。改完即时生效，不用重启。' },
       'worlds.qqbot.receiveMode': {
@@ -877,6 +881,7 @@ export function normalizeConfig(raw: QQConfigSection): QQWorldConfig {
     if (c[k] === undefined) c[k] = v;
   }
   c.groups = toIds(c.groups);
+  c.mentionOnlyGroups = toIds(c.mentionOnlyGroups);
   c.privates = toIds(c.privates);
   if (typeof c.privateAggregationWindow !== 'number') c.privateAggregationWindow = QQ_DEFAULTS.privateAggregationWindow;
   c.triggerKeywords = (Array.isArray(c.triggerKeywords) ? c.triggerKeywords : String(c.triggerKeywords ?? '').split(/[,，\r\n]+/))
@@ -910,7 +915,7 @@ export function normalizeConfig(raw: QQConfigSection): QQWorldConfig {
   if (!Number.isInteger(c.wakeDebounceSeconds) || c.wakeDebounceSeconds < 0 || c.wakeDebounceSeconds > 30) c.wakeDebounceSeconds = QQ_DEFAULTS.wakeDebounceSeconds;
   if (!Number.isInteger(c.wakeDebounceMaxMessages) || c.wakeDebounceMaxMessages < 1 || c.wakeDebounceMaxMessages > 50) c.wakeDebounceMaxMessages = QQ_DEFAULTS.wakeDebounceMaxMessages;
   if (typeof c.maxSequenceGap !== 'number') c.maxSequenceGap = QQ_DEFAULTS.maxSequenceGap;
-  if (typeof c.replyMaxGapSec !== 'number') c.replyMaxGapSec = QQ_DEFAULTS.replyMaxGapSec;
+  if (!Number.isSafeInteger(c.replyMaxGapSec) || c.replyMaxGapSec < 0) c.replyMaxGapSec = QQ_DEFAULTS.replyMaxGapSec;
   if (typeof c.maxMessageBytes !== 'number') c.maxMessageBytes = QQ_DEFAULTS.maxMessageBytes;
   c.forwardExpandLimit = typeof c.forwardExpandLimit === 'number' && Number.isFinite(c.forwardExpandLimit)
     ? Math.max(1, Math.min(200, Math.floor(c.forwardExpandLimit))) : QQ_DEFAULTS.forwardExpandLimit;
@@ -992,9 +997,9 @@ export function normalizeConfig(raw: QQConfigSection): QQWorldConfig {
   if (typeof p.dedupWindow !== 'number') p.dedupWindow = QQ_DEFAULTS.proactive.dedupWindow;
   if (typeof p.withNickname !== 'boolean') p.withNickname = QQ_DEFAULTS.proactive.withNickname;
   // qzone 子对象原地合并
-  c.qzone = c.qzone && typeof c.qzone === 'object' ? c.qzone : {};
-  Object.assign(c.qzone, { ...QQ_DEFAULTS.qzone, ...(c.qzone as Record<string, unknown>) });
-  const q = c.qzone as Record<string, unknown>;
+  const q = c.qzone = c.qzone && typeof c.qzone === 'object'
+    ? Object.assign(c.qzone, { ...QQ_DEFAULTS.qzone, ...c.qzone })
+    : { ...QQ_DEFAULTS.qzone };
   if (typeof q.enabled !== 'boolean') q.enabled = false;
   if (typeof q.postReminderEnabled !== 'boolean') q.postReminderEnabled = QQ_DEFAULTS.qzone.postReminderEnabled;
   if (typeof q.publicFeedEnabled !== 'boolean') q.publicFeedEnabled = QQ_DEFAULTS.qzone.publicFeedEnabled;
@@ -1003,7 +1008,10 @@ export function normalizeConfig(raw: QQConfigSection): QQWorldConfig {
   if (typeof q.dailyQuota !== 'number') q.dailyQuota = QQ_DEFAULTS.qzone.dailyQuota;
   if (typeof q.permission !== 'number') q.permission = QQ_DEFAULTS.qzone.permission;
   if (q.imageMode !== 'none' && q.imageMode !== 'recent') q.imageMode = 'none' as const;
-  const ar = (q.autoReplyComments ??= {}) as Record<string, unknown>;
+  if (!q.autoReplyComments || q.autoReplyComments === QQ_DEFAULTS.qzone.autoReplyComments) {
+    q.autoReplyComments = { ...QQ_DEFAULTS.qzone.autoReplyComments };
+  }
+  const ar = q.autoReplyComments;
   Object.assign(ar, { ...QQ_DEFAULTS.qzone.autoReplyComments, ...ar });
   if (typeof ar.enabled !== 'boolean') ar.enabled = false;
   if (typeof ar.dailyQuota !== 'number') ar.dailyQuota = QQ_DEFAULTS.qzone.autoReplyComments.dailyQuota;
@@ -1023,9 +1031,9 @@ export function normalizeConfig(raw: QQConfigSection): QQWorldConfig {
   if (typeof al.maxConsecutiveBotTurns !== 'number' || (al.maxConsecutiveBotTurns as number) < 1) al.maxConsecutiveBotTurns = QQ_DEFAULTS.antiLoop.maxConsecutiveBotTurns;
   if (typeof al.idleToEndSec !== 'number' || (al.idleToEndSec as number) < 0) al.idleToEndSec = QQ_DEFAULTS.antiLoop.idleToEndSec;
   // routine 子对象原地合并
-  c.routine = c.routine && typeof c.routine === 'object' ? c.routine : {};
-  Object.assign(c.routine, { ...QQ_DEFAULTS.routine, ...(c.routine as object) });
-  const rt = c.routine as Record<string, unknown>;
+  const rt = c.routine = c.routine && typeof c.routine === 'object'
+    ? Object.assign(c.routine, { ...QQ_DEFAULTS.routine, ...c.routine })
+    : { ...QQ_DEFAULTS.routine };
   if (typeof rt.enabled !== 'boolean') rt.enabled = false;
   if (typeof rt.sleepStart !== 'string' || !/^\d{1,2}:\d{2}$/.test(rt.sleepStart as string)) rt.sleepStart = QQ_DEFAULTS.routine.sleepStart;
   if (typeof rt.sleepEnd !== 'string' || !/^\d{1,2}:\d{2}$/.test(rt.sleepEnd as string)) rt.sleepEnd = QQ_DEFAULTS.routine.sleepEnd;
@@ -1035,14 +1043,14 @@ export function normalizeConfig(raw: QQConfigSection): QQWorldConfig {
   if (typeof rt.greetWake !== 'string') rt.greetWake = QQ_DEFAULTS.routine.greetWake;
   if (typeof rt.greetLazy !== 'string') rt.greetLazy = QQ_DEFAULTS.routine.greetLazy;
   // reminder 子对象原地合并
-  c.reminder = c.reminder && typeof c.reminder === 'object' ? c.reminder : {};
-  Object.assign(c.reminder, { ...QQ_DEFAULTS.reminder, ...(c.reminder as object) });
-  const rm = c.reminder as Record<string, unknown>;
+  const rm = c.reminder = c.reminder && typeof c.reminder === 'object'
+    ? Object.assign(c.reminder, { ...QQ_DEFAULTS.reminder, ...c.reminder })
+    : { ...QQ_DEFAULTS.reminder };
   if (typeof rm.enabled !== 'boolean') rm.enabled = true;
   // voice 子对象原地合并
-  c.voice = c.voice && typeof c.voice === 'object' ? c.voice : {};
-  Object.assign(c.voice, { ...QQ_DEFAULTS.voice, ...(c.voice as object) });
-  const vc = c.voice as Record<string, unknown>;
+  const vc = c.voice = c.voice && typeof c.voice === 'object'
+    ? Object.assign(c.voice, { ...QQ_DEFAULTS.voice, ...c.voice })
+    : { ...QQ_DEFAULTS.voice };
   if (typeof vc.enabled !== 'boolean') vc.enabled = false;
   if (!voiceProviderIds().includes(vc.provider as string)) vc.provider = 'native';
   if (typeof vc.asr !== 'boolean') vc.asr = true;
@@ -1060,9 +1068,9 @@ export function normalizeConfig(raw: QQConfigSection): QQWorldConfig {
   if (typeof vc.voxcpmTimesteps !== 'number' || !(vc.voxcpmTimesteps > 0)) vc.voxcpmTimesteps = QQ_DEFAULTS.voice.voxcpmTimesteps;
   if (typeof vc.voxcpmSeed !== 'number' || vc.voxcpmSeed < 0) vc.voxcpmSeed = QQ_DEFAULTS.voice.voxcpmSeed;
   // asr 子对象原地合并（语音收发与语音通话共用的识别配置）
-  c.asr = c.asr && typeof c.asr === 'object' ? c.asr : {};
-  Object.assign(c.asr, { ...QQ_DEFAULTS.asr, ...(c.asr as object) });
-  const ac = c.asr as Record<string, unknown>;
+  const ac = c.asr = c.asr && typeof c.asr === 'object'
+    ? Object.assign(c.asr, { ...QQ_DEFAULTS.asr, ...c.asr })
+    : { ...QQ_DEFAULTS.asr };
   if (!['off', 'cloud', 'local'].includes(ac.mode as string)) ac.mode = 'local';
   if (typeof ac.localEngine !== 'string' || !ac.localEngine) ac.localEngine = 'funasr';
   if (typeof ac.localModelPath !== 'string') ac.localModelPath = '';

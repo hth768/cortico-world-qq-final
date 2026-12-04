@@ -232,7 +232,10 @@ export class OneBotDriver {
         clearTimeout(pending.timer);
         this.pending.delete(String(msg.echo));
         if (msg.status === 'failed') {
-          const detail = `[OneBot API 失败] action=${pending.action} retcode=${msg.retcode ?? '?'} message=${msg.message !== undefined ? String(msg.message) : '(空)'} data=${JSON.stringify(msg.data ?? null)}`;
+          // NapCat 失败原因可能只在 wording 或 msg 中（如 comment_qzone）。
+          const failure = msg as OneBotMessage & { wording?: string; msg?: string };
+          const reason = [msg.message, failure.wording, failure.msg].find(v => typeof v === 'string' && v.trim());
+          const detail = `[OneBot API 失败] action=${pending.action} retcode=${msg.retcode ?? '?'} message=${reason ?? '(空)'} data=${JSON.stringify(msg.data ?? null)}`;
           pending.reject(new Error(detail));
         } else {
           pending.resolve(msg.data);

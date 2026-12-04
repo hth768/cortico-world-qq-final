@@ -228,16 +228,32 @@ export class QZonePoster {
     return permArg !== undefined && permArg !== null ? map(permArg) : map(cfgPerm);
   }
 
-  /** 回复评论（由主模型经 qq_qzone（action=reply） 调用）。NapCat/SnowLuma 用 comment_qzone，只能对整个动态发表新评论，不支持按 comment_id 回楼中楼。 */
-  async replyComment(commentId: string, text: string, tid?: string): Promise<{ ok: true } | { ok: false; error: string }> {
+  /** NapCat 缺省 target_uin 时定位本账号的动态。楼中楼须同时指定父评论及其作者。 */
+  async replyComment(commentId: string, text: string, tid?: string, uin?: unknown, commentUin?: unknown): Promise<{ ok: true } | { ok: false; error: string }> {
+    if (!this.cfg.enabled) return { ok: false, error: 'QQ空间未启用' };
     if (!text?.trim()) return { ok: false, error: '评论内容为空。' };
+    tid = tid?.trim();
     if (!tid) return { ok: false, error: '缺少 tid（动态 id）。' };
+    const validUin = (value: unknown) => (typeof value === 'number' || typeof value === 'string')
+      && /^[1-9]\d*$/.test(String(value)) && Number.isSafeInteger(Number(value));
+    if (uin !== undefined && !validUin(uin)) return { ok: false, error: 'uin 必须是动态作者的 QQ 号（见 feeds）。' };
+    commentId = commentId.trim();
+    if ((commentId || commentUin !== undefined) && (!commentId || !validUin(commentUin))) {
+      return { ok: false, error: '楼中楼回复须同时提供 comment_id 和 comment_uin（父评论作者 QQ 号，见 detail）。发表一级评论时请省略这两个参数。' };
+    }
     // commentAction 为 'auto' 时用内置正确 action（NapCat/SnowLuma 为 'comment_qzone'）；否则用配置里填的协议端 action 名。
     const action = this.cfg.commentAction && this.cfg.commentAction !== 'auto' ? this.cfg.commentAction : 'comment_qzone';
     try {
-      await this.callApi(action, { tid, content: text });
+      const result = await this.callApi(action, {
+        tid, content: text,
+        ...(uin !== undefined ? { target_uin: Number(uin) } : {}),
+        ...(commentId ? { comment_id: commentId, comment_uin: Number(commentUin) } : {}),
+      }) as { parent_comment_id?: string; parent_comment_uin?: number } | null;
+      if (commentId && (String(result?.parent_comment_id) !== commentId || Number(result?.parent_comment_uin) !== Number(commentUin))) {
+        return { ok: false, error: '协议端未确认回复到指定父评论，可能已发表一级评论。请先用 detail 核对，勿自动重试。' };
+      }
     } catch (e) {
-      return { ok: false, error: `回复失败：${e instanceof Error ? e.message : String(e)}` };
+      return { ok: false, error: `${e instanceof Error ? e.message : String(e)}。请用 detail 核对是否已发表，勿自动重试。好友动态须传 feeds 返回的贴主 uin，省略时默认本账号。再检查评论权限及协议端版本是否支持 ${action}（可在 qzone.commentAction 调整）。` };
     }
     this.log.info('replied comment', { commentId, tid });
     return { ok: true };
@@ -311,7 +327,7 @@ export class QZonePoster {
     const data = (raw ?? {}) as { feeds?: Array<Record<string, unknown>>; has_more?: boolean };
     // 条目含 HTML 片段，剥标签给模型可读文本；tid 映射为 key 供评论/点赞/删除动作定位该动态。
     const feeds = (data.feeds ?? []).map((f) => ({
-      tid: f.key,
+      tid: f.key ?? f.tid,
       uin: f.uin,
       nickname: f.nickname,
       time: f.time,
@@ -432,7 +448,7 @@ export class QZonePoster {
     this.state.replyDailyCount += 1;
     this.save();
     // 评论原文（来自任意评论者，不可信）放进 meta；text 只放指令，不含外部内容。
-    const nudge = '你的 QQ 空间动态下有一条新评论。请用 qq_qzone（action=reply） 工具回复，自然一句话，可带 emoji，别客套别太长。评论原文、评论者、tid、comment_id 都在事件 meta 里。';
+    const nudge = '你的 QQ 空间动态下有一条新评论。请用 qq_qzone（action=detail）按事件 meta 的 tid 和 commentId 核对父评论及作者，再用 action=reply 带 comment_id 和 comment_uin 回复。自然一句话，可带 emoji。';
     this.requestLLM(nudge, 'reply', {
       tid,
       commentId,
