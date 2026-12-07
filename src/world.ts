@@ -1,4 +1,4 @@
-import { GroupReceiver, type GroupInboxItem, type GroupDeliveryKind } from './group-receiver.ts';
+import { GroupReceiver, type GroupDeliveryKind } from './group-receiver.ts';
 import { attachStickerPoolImage, attachStickerPoolImageToNodes, dropStickerSentinel, isSoloStickerTag, markStickerPoolTag, scrubStickerPoolSentinels, stickerImageSegments } from './sticker-tag.ts';
 import { shrinkFolder, shrinkSticker } from './sticker-shrink.ts';
 import { StickerPool, shouldAttachSticker } from './sticker-pool.ts';
@@ -24,7 +24,7 @@ import { fileURLToPath } from 'node:url';
 import { resolveLibraryImage, buildOutgoing, countChars, planReply, sendIntervalForChars, eventClock, eventTs, renderIncoming, renderSegmentsPlain, splitReplyIntoMessages } from './normalize.ts';
 import { forwardSource as inferForwardSource } from './forward-source.ts';
 import { externalDataBlock } from './external-data.ts';
-import { QQInbox, shouldQueue } from './inbox.ts';
+import { QQInbox, shouldQueue, type InboxItem } from './inbox.ts';
 import { GapRecovery } from './gap-recovery.ts';
 
 const ENV_PROMPT_FILE = fileURLToPath(new URL('../ENV_PROMPT.md', import.meta.url));
@@ -1705,7 +1705,7 @@ export class QQWorld implements World {
     return { userId, name, card: s.card, role, title };
   }
 
-  private async deliverGroupItems(items: GroupInboxItem[], kind: GroupDeliveryKind, valid: () => boolean): Promise<void> {
+  private async deliverGroupItems(items: InboxItem[], kind: GroupDeliveryKind, valid: () => boolean, info?: { dropped: number }): Promise<void> {
     const host = this.host!;
     const events: Parameters<WorldHost['pushEvent']>[0][] = [];
     const capture: WorldHost = { ...host, pushEvent: async event => {
@@ -1715,27 +1715,54 @@ export class QQWorld implements World {
     const address = items[0].address;
     const conv = this.ensureConv('group', Number(address.split(':')[1]));
     const history = this.groupHistory.get(address) ?? [];
-    const firstIndex = history.findIndex(i => i.id === items[0].event.message_id);
+    const firstMessage = items.find(i => i.kind === 'message');
+    const firstIndex = firstMessage ? history.findIndex(i => i.id === firstMessage.event.message_id) : -1;
     const context = this.config.historyBackfillLimit > 0 && kind !== 'batch' && firstIndex > 0
-      ? history.slice(0, firstIndex).filter(i => i.selfId === items[0].selfId).slice(-this.config.historyBackfillLimit) : [];
+      ? history.slice(0, firstIndex).filter(i => i.selfId === firstMessage!.selfId).slice(-this.config.historyBackfillLimit) : [];
     for (const item of items) {
       if (!valid()) throw new Error('群消息投递条件已改变');
-      await this.handleMessage(item.event, conv, this.resolveSender(item.event, 'group', conv.id), false, capture);
+      if (item.kind === 'notice') await this.handleNotice(item.event, true, capture);
+      else if (item.kind === 'message') await this.handleMessage(item.event, conv, this.resolveSender(item.event, 'group', conv.id), false, capture);
     }
     if (!valid()) throw new Error('群消息投递条件已改变');
     if (!events.length) throw new Error('群消息未生成可投递内容');
     const collect = (key: string) => events.flatMap(e => Array.isArray(e.meta?.[key]) ? e.meta[key] as unknown[] : []);
     const blobs = events.flatMap(e => e.blobs ?? []);
+    const messageItems = items.filter(i => i.kind === 'message');
+    const noticeCount = items.length - messageItems.length;
+    let wakeNote = '', wakeReason: 'at' | 'keyword' | 'wake' | undefined, wakeKeyword: string | undefined;
+    if (kind === 'wake') {
+      const wakeItem = messageItems.find(i => i.delivery === 'wake');
+      if (wakeItem && wakeItem.kind === 'message') {
+        const segs = (typeof wakeItem.event.message === 'string'
+          ? [{ type: 'text', data: { text: wakeItem.event.message } }]
+          : wakeItem.event.message ?? []) as Array<{ type: string; data: Record<string, unknown> }>;
+        const selfId = this.identity?.selfId ?? 0;
+        const atMe = segs.some(s => s.type === 'at' && Number(s.data.qq) === selfId);
+        const raw = segs.filter(s => s.type === 'text').map(s => String(s.data.text ?? '')).join('');
+        const keyword = [...this.config.triggerKeywords, ...this.config.wakeWords.split(/[\s,，、;；]+/).filter(Boolean)]
+          .find(w => w.length > 0 && raw.toLocaleLowerCase().includes(w.toLocaleLowerCase()));
+        if (atMe) wakeNote = '\n【本次由 @你 唤醒】';
+        else if (keyword) wakeNote = `\n【本次由唤醒关键词「${keyword}」唤醒】`;
+        else wakeNote = '\n【本次由唤醒触发】';
+        wakeReason = atMe ? 'at' : keyword ? 'keyword' : 'wake';
+        wakeKeyword = keyword;
+      }
+    }
+    const dropped = info?.dropped ?? 0;
+    const header = kind === 'batch'
+      ? `批量消息${dropped ? `（更早 ${dropped} 条已因未读上限丢弃）` : ''}${noticeCount ? `（含 ${noticeCount} 条通知）` : ''}，按需参与，不必逐条回复`
+      : `唤醒/对话消息，按时间顺序合并${wakeNote}`;
     await host.pushEvent({
       type: 'qq.message', source: SOURCE, origin: 'external', ts: eventTs(this.config.timezone), senderKey: address,
-      text: `【QQ群 ${conv.label}（群号 ${conv.id}）${kind === 'batch' ? '批量消息，按需参与，不必逐条回复' : '唤醒/对话消息，按时间顺序合并'}】\n${context.length ? `【此前群聊片段，仅供参考】\n${context.map(i => i.text).join('\n')}\n` : ''}${events.map(e => e.text).filter(Boolean).join('\n\n')}`,
+      text: `【QQ群 ${conv.label}（群号 ${conv.id}）${header}】\n${context.length ? `【此前群聊片段，仅供参考】\n${context.map(i => i.text).join('\n')}\n` : ''}${events.map(e => e.text).filter(Boolean).join('\n\n')}`,
       blobs: blobs.length ? blobs : undefined,
-      meta: { conv: address, channel: 'qq', batch: kind === 'batch', batchCount: items.length,
-        receiveKind: kind, atMe: kind !== 'batch',
-        messageIds: items.map(i => String(i.event.message_id ?? '')).filter(Boolean),
+      meta: { conv: address, channel: 'qq', batch: kind === 'batch', batchCount: messageItems.length, noticeCount, dropped,
+        receiveKind: kind, atMe: kind !== 'batch', ...(wakeReason ? { wakeReason, wakeKeyword } : {}),
+        messageIds: messageItems.map(i => i.kind === 'message' ? String(i.event.message_id ?? '') : '').filter(Boolean),
         messages: events.map(e => e.meta), fileFiles: collect('fileFiles'), fileMeta: collect('fileMeta'), videoFiles: collect('videoFiles') },
     }, { trigger: 'flush' });
-    const ids = new Set([...items.map(i => i.event.message_id), ...context.map(i => i.id)]);
+    const ids = new Set([...messageItems.map(i => i.kind === 'message' ? i.event.message_id : undefined), ...context.map(i => i.id)]);
     this.groupHistory.set(address, (this.groupHistory.get(address) ?? []).filter(i => !ids.has(i.id)));
     this.groupLastDelivery.set(address, Date.now());
     if (kind !== 'batch') this._pendingReplyConvs.add(address);
@@ -2062,9 +2089,9 @@ export class QQWorld implements World {
     }
   }
 
-  private async handleNotice(ev: OneBotMessage, manual = false): Promise<void> {
+  private async handleNotice(ev: OneBotMessage, manual = false, captureHost?: WorldHost): Promise<void> {
     if (this.isOwnPrivatePoke(ev)) return; // 兼容升级前已在未读箱的通知
-    const host = this.deliveryHost(manual);
+    const host = captureHost ?? this.deliveryHost(manual);
     // 白名单同样约束 notice 类事件（文件/撤回/进退群/戳一戳/表情回应）：
     // 普通消息在 handleEvent 里已有 isListened 检查，但 notice 走的是独立入口，
     // 此前没有这道闸——群关了之后 poke 等事件仍会漏进来。
@@ -4776,7 +4803,7 @@ export class QQWorld implements World {
       'qq.receiveMode': this.config.receiveMode === 'active'
         ? '主动查收：QQ 日常内容只进未读箱，不自动唤醒。用 qq_inbox 的 peek 看积压，read 选会话及条数，读得越多越占上下文。是否查看和回复由你决定；不要反复查空箱。可用 plan_check 预约一次计数提醒，默认无定时查收。'
         : this.config.receiveMode === 'batch'
-          ? `批量模式：普通群消息满 ${this.config.batchMaxMessages} 条或最老消息等满 ${this.config.batchWindowMinutes} 分钟后合并到达。@、关键词、启用的引用唤醒、沉默唤醒及临时接管消息可提前到达；防抖按发送者合并。根据内容决定是否接话，不必逐条回复。`
+          ? `批量模式：普通群消息进入每群最多 ${this.config.batchMaxMessages} 条的未读上限，满后固定等待 ${this.config.batchFullDelayMinutes} 分钟推送，未满则静默 ${this.config.batchSilenceMinutes} 分钟后推送。@、关键词、启用的引用唤醒及临时接管消息可提前到达；唤醒时会一次推完全部积压（含 notice）。根据内容决定是否接话，不必逐条回复。`
           : this.config.receiveMode === 'hybrid'
           ? '混合模式：私聊、@自己、唤醒关键词、启用的引用唤醒、临时接管和戳自己实时投递，普通群消息和空间评论用 qq_inbox(peek/read) 主动查收。'
           : '被动投递：监听消息沿用自动投递。过去暂存的未读仍可用 qq_inbox(peek/read) 选择查看。',
