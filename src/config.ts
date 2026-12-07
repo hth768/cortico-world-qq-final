@@ -64,22 +64,26 @@ export interface QQWorldConfig {
   privates: string | number[];
   /** 私聊聚合窗口（ms），fat-fish PRIVATE_AGGREGATION_WINDOW。 */
   privateAggregationWindow: number;
-  /** passive 保持自动投递；active 完全主动查收；hybrid 仅私聊/@自己/戳自己实时投递；batch 与 hybrid 分流相同，普通群消息按满 20 条或满 10 分钟合并投递。 */
+  /** passive 保持自动投递；active 完全主动查收；hybrid 仅私聊/@自己/戳自己实时投递；batch 与 hybrid 分流相同，普通群消息进入每群独立上限的备份箱，满后固定延迟或未满沉默超时合并投递。 */
   receiveMode: 'passive' | 'active' | 'hybrid' | 'batch';
   /** 群聊唤醒词：群消息正文命中任一词时等同被 @——实时投递并触发回复，不参与批量合批。
    * 多个词用逗号/顿号/分号/空格分隔；匹配不区分大小写；空=关闭。只在 hybrid/batch 模式下生效。 */
   wakeWords: string;
-  /** 批量模式合并阈值（条）：同一群缓冲满这么多条就立即合并投递一次。1–200，默认 20。 */
+  /** batch 每个群的普通消息未读上限（条）：满后丢最旧，达到上限时开始计算满后延迟。1–200，默认 20。 */
   batchMaxMessages: number;
-  /** 批量模式老化阈值（分钟）：最老一条等满这么多分钟也合并投递一次。1–720，默认 10。 */
+  /** @deprecated batch 已改为“满后延迟 + 未满沉默”，此键不再参与投递；保留仅为兼容旧配置。 */
   batchWindowMinutes: number;
-  /** 临时接管时长（分钟）：唤醒词/沉默唤醒后，整个群进入临时模式，所有消息直接投递，静默超过这么多分钟自动解除。0=关闭，1–720，默认 0。 */
+  /** batch 满后的固定延迟（分钟）：达到未读上限后至少等这么多分钟才推送；不再被新消息续期。最小 7，最大 720，默认 7。 */
+  batchFullDelayMinutes: number;
+  /** batch 未满时的沉默推送（分钟）：未达到上限时，最后一条普通消息后静默这么多分钟推送一次。1–1440，默认 30。 */
+  batchSilenceMinutes: number;
+  /** 临时接管时长（分钟）：被 @/唤醒词（及开启的引用唤醒）叫醒后，整个群进入固定窗口；普通消息不续期。0=关闭，1–720，默认 0。 */
   followWindowMinutes: number;
-  /** 唤醒附带上下文条数：命中唤醒词时把该群最近这么多条消息附在事件里，0=不附带。建议与「批量·满几条投递」一致，默认 20。 */
+  /** hybrid 唤醒附带上下文条数：命中唤醒词时把该群最近这么多条消息附在事件里，0=不附带。batch 唤醒直接推完全部未读，不使用此项。默认 20。 */
   wakeContextMessages: number;
   /** 唤醒记录文件（JSONL）：谁在哪个群用什么词唤醒、追踪期间谁的消息被实时投递、何时解除。相对路径基于扩展数据目录；留空=不记录。 */
   wakeLogFile: string;
-  /** 沉默唤醒（分钟）：batch 模式下某群静默超过这么多分钟后，第一条普通消息直接单独唤醒一次。0=关闭，1–1440，默认 30。 */
+  /** @deprecated batch 已改为“满后延迟 + 未满沉默”，此键不再参与投递；保留仅为兼容旧配置。 */
   idleWakeMinutes: number;
   /** 防抖窗口（秒）：每条待投递消息按发送者各自计时，等这么多秒看他还说不说下一句，然后合并投递。0=关闭，1–30，默认 3。 */
   wakeDebounceSeconds: number;
@@ -373,6 +377,8 @@ export const QQ_DEFAULTS: QQWorldConfig = {
   wakeWords: '',
   batchMaxMessages: 20,
   batchWindowMinutes: 10,
+  batchFullDelayMinutes: 7,
+  batchSilenceMinutes: 30,
   followWindowMinutes: 0,
   wakeContextMessages: 20,
   wakeLogFile: '',
@@ -583,31 +589,31 @@ export const QQ_CONFIG_GROUP: ConfigGroup = {
       'worlds.qqbot.privates': { type: 'string', title: '监听私聊', 'x-hot': true, description: '监听的私聊对方 QQ 号，用空格或逗号分隔。改完即时生效，不用重启。' },
       'worlds.qqbot.receiveMode': {
         type: 'string', title: '消息接收模式', enum: ['hybrid', 'batch', 'active', 'passive'], 'x-hot': false,
-        description: 'hybrid=混合（默认），私聊/@自己/戳自己实时投递，其余主动查收；batch=批量投递，分流规则同 hybrid，普通群消息先存未读箱，攒够「批量·满几条投递」或最老一条等满「批量·最长等几分钟」（默认 20 条 / 10 分钟）后合并成一次投递（@自己/私聊/戳自己/唤醒词仍实时；未读箱里已手动读过的不会重复投递；缓冲随未读箱保存，重启后继续计时）；active=主动查收，私聊、群聊、@、戳一戳和空间评论只存未读箱，不逐条唤醒；passive=被动投递，沿用原自动投递行为。主动模式同时暂停随机主动闲聊和空间自动发帖/回复；明确设置的闹钟仍生效。未读箱没有默认定时唤醒，可由 bot 通过 qq_inbox 预约一次查收提醒。改完重启扩展。',
+        description: 'hybrid=混合（默认），私聊/@自己/戳自己实时投递，其余主动查收；batch=批量投递，分流规则同 hybrid，普通群消息先存每群独立上限的未读箱，满上限后固定延迟推送、未满则按沉默时间推送（@自己/私聊/戳自己/唤醒词仍实时，唤醒时一次推完全部积压；未读箱里已手动读过的不会重复投递；缓冲随未读箱保存，重启后继续计时）；active=主动查收，私聊、群聊、@、戳一戳和空间评论只存未读箱，不逐条唤醒；passive=被动投递，沿用原自动投递行为。主动模式同时暂停随机主动闲聊和空间自动发帖/回复；明确设置的闹钟仍生效。未读箱没有默认定时唤醒，可由 bot 通过 qq_inbox 预约一次查收提醒。改完重启扩展。',
       },
       'worlds.qqbot.batchMaxMessages': {
-        type: 'integer', title: '批量·满几条投递', minimum: 1, maximum: 200, 'x-hot': true,
-        description: 'batch 模式专用：同一个群的消息缓冲满这么多条就立即合并投递一次。默认 20；调小=更实时但更费 token，调大=更省但更慢。改完即时生效。',
+        type: 'integer', title: '批量·未读上限（条）', minimum: 1, maximum: 200, 'x-hot': true,
+        description: 'batch 模式专用：每个群最多保留多少条普通群消息；达到上限后继续来消息会丢弃最旧的一条，并开始计算「满后延迟」。默认 20；调小=更省但更容易丢消息，调大=保留更多但单次推送更重。改完即时生效。',
       },
-      'worlds.qqbot.batchWindowMinutes': {
-        type: 'integer', title: '批量·最长等几分钟', minimum: 1, maximum: 720, 'x-hot': true,
-        description: 'batch 模式专用：同一个群最老一条消息等满这么多分钟，无论攒没攒够条数都合并投递一次（定时检查精度约 30 秒）。默认 10；调小=群聊冷清时也能及时送达，调大=更省。改完即时生效。',
+      'worlds.qqbot.batchFullDelayMinutes': {
+        type: 'integer', title: '批量·满后延迟（分钟，最低 7）', minimum: 7, maximum: 720, 'x-hot': true,
+        description: 'batch 模式专用：未读达到上限后，固定等这么多分钟再推送一次。这个窗口不会被新消息续期；期间继续来消息只会替换为更新的消息，旧消息按上限丢弃。最低 7 分钟，默认 7。改完即时生效。',
+      },
+      'worlds.qqbot.batchSilenceMinutes': {
+        type: 'integer', title: '批量·未满沉默推送（分钟）', minimum: 1, maximum: 1440, 'x-hot': true,
+        description: 'batch 模式专用：未读没有达到上限时，最后一条普通群消息后静默这么多分钟，就把当前积压合并推送一次。有新的普通消息会重新计时。默认 30。改完即时生效。',
       },
       'worlds.qqbot.followWindowMinutes': {
-        type: 'integer', title: '唤醒/沉默唤醒后临时接管·几分钟', minimum: 0, maximum: 720, 'x-hot': true,
-        description: '被唤醒词叫醒、或被「沉默唤醒」叫醒之后，整个群进入临时模式：该群所有消息（不分发送者、不需 @）都直接实时投递，不进批量缓冲；只要群里还有人说话就顺延窗口，连续这么多分钟没人说话自动解除，恢复普通批量/查收。注意是「会话级」接管，不是只跟叫醒你的那个人。0=关闭临时接管（叫醒后只投一条就回批量）。默认 0（关闭）。改完即时生效，接管状态只在内存、重启清零。',
+        type: 'integer', title: '唤醒后临时接管·固定分钟', minimum: 0, maximum: 720, 'x-hot': true,
+        description: '被 @、唤醒关键词（以及开启后的引用唤醒）叫醒之后，整个群进入临时模式：该群所有消息（不分发送者、不需 @）都直接实时投递，不进批量缓冲。窗口从唤醒投递成功时开始计时，固定这么多分钟；普通消息只享受窗口，不会顺延；到点自动解除，恢复普通批量/查收。注意是「会话级」接管，不是只跟叫醒你的那个人。沉默唤醒不会启动接管。0=关闭临时接管（叫醒后只投一条）。默认 0（关闭）。改完即时生效，接管状态只在内存、重启清零。',
       },
       'worlds.qqbot.wakeContextMessages': {
-        type: 'integer', title: '唤醒附带上下文条数', minimum: 0, maximum: 200, 'x-hot': true,
-        description: '命中唤醒词时，把该群在叫醒你之前批量缓冲中最近的这么多条未读消息一并作为上下文附在事件里（只供模型参考，不逐条回复；投递成功后才从未读箱移除）。0=不附带。建议与「批量·满几条投递」设成同一个数，这样被叫醒时看到的上下文量和一次批量投递一致。默认 20。改完即时生效。',
+        type: 'integer', title: '混合模式唤醒附带上下文条数', minimum: 0, maximum: 200, 'x-hot': true,
+        description: 'hybrid 模式专用：命中唤醒词时，把该群在叫醒你之前批量缓冲中最近的这么多条未读消息一并作为上下文附在事件里（只供模型参考，不逐条回复；投递成功后才从未读箱移除）。batch 模式下唤醒会直接推完全部未读，不使用本项。0=不附带。默认 20。改完即时生效。',
       },
       'worlds.qqbot.wakeLogFile': {
         type: 'string', title: '唤醒记录文件', 'x-hot': true,
         description: '唤醒与接管记录（JSONL，一行一条，可直接用记事本打开）：记录群号、投递类型和条数，不记录聊天正文或昵称。相对路径基于扩展数据目录（与 qqbot-inbox.json 同目录），也可填绝对路径，如 D:\\logs\\qq-wake.jsonl；留空=不记录。默认留空。改完即时生效。',
-      },
-      'worlds.qqbot.idleWakeMinutes': {
-        type: 'integer', title: '沉默唤醒·几分钟', minimum: 0, maximum: 1440, 'x-hot': true,
-        description: 'batch 模式专用：某个群静默超过这么多分钟后，下一条普通群消息直接单独唤醒一次（不等批量条数/定时），并附最近若干条上下文，用来「重新接上话头」；这次唤醒同样会把该群拉进临时接管模式。0=关闭。默认 30。改完即时生效；活动时间只在内存，重启清零。',
       },
       'worlds.qqbot.wakeDebounceSeconds': {
         type: 'integer', title: '防抖·每人等几秒', minimum: 0, maximum: 30, 'x-hot': true,
@@ -743,8 +749,8 @@ export const QQ_PATCH_KEYS: string[] = [
   'inputMinIntervalSec',
   'inputMaxMessagesPerWindow',
   'batchMaxMessages',
-  'batchWindowMinutes',
-  'idleWakeMinutes',
+  'batchFullDelayMinutes',
+  'batchSilenceMinutes',
   'followWindowMinutes',
   'wakeContextMessages',
   'wakeDebounceSeconds',
@@ -911,6 +917,8 @@ export function normalizeConfig(raw: QQConfigSection): QQWorldConfig {
   c.wakeWords = typeof c.wakeWords === 'string' ? c.wakeWords.slice(0, 200) : QQ_DEFAULTS.wakeWords;
   if (!Number.isInteger(c.batchMaxMessages) || c.batchMaxMessages < 1 || c.batchMaxMessages > 200) c.batchMaxMessages = QQ_DEFAULTS.batchMaxMessages;
   if (!Number.isInteger(c.batchWindowMinutes) || c.batchWindowMinutes < 1 || c.batchWindowMinutes > 720) c.batchWindowMinutes = QQ_DEFAULTS.batchWindowMinutes;
+  if (!Number.isInteger(c.batchFullDelayMinutes) || c.batchFullDelayMinutes < 7 || c.batchFullDelayMinutes > 720) c.batchFullDelayMinutes = QQ_DEFAULTS.batchFullDelayMinutes;
+  if (!Number.isInteger(c.batchSilenceMinutes) || c.batchSilenceMinutes < 1 || c.batchSilenceMinutes > 1440) c.batchSilenceMinutes = QQ_DEFAULTS.batchSilenceMinutes;
   if (!Number.isInteger(c.followWindowMinutes) || c.followWindowMinutes < 0 || c.followWindowMinutes > 720) c.followWindowMinutes = QQ_DEFAULTS.followWindowMinutes;
   if (!Number.isInteger(c.wakeContextMessages) || c.wakeContextMessages < 0 || c.wakeContextMessages > 200) c.wakeContextMessages = QQ_DEFAULTS.wakeContextMessages;
   c.wakeLogFile = typeof c.wakeLogFile === 'string' ? c.wakeLogFile.slice(0, 300) : QQ_DEFAULTS.wakeLogFile;

@@ -149,6 +149,12 @@ export class QQInbox {
     return this.items.filter(i => i.address === address && i.kind === 'message' && i.delivery);
   }
 
+  /** batch 一次性推送/唤醒需要按原顺序拿到该会话的全部条目（含 notice），不受 select 的 64KB 分页限制。 */
+  all(address: string): InboxItem[] {
+    this.trim();
+    return this.items.filter(i => i.address === address);
+  }
+
   plan(at: number | null): void { this.checkAt = at; this.changed(); }
 
   private changed(): void {

@@ -78,9 +78,21 @@ test('批量接收逐条处理图片/文件/视频/转发，只投递一次且�
   await f.deliver(message(3,{message:[{type:'file',data:{file:'data'}}]}));
   await f.deliver(message(4,{message:[{type:'video',data:{url:'https://example.com/movie.mp4'}}]}));
   await f.deliver(message(5,{message:[{type:'forward',data:{id:'fwd'}}]}));
+  (f.world.groupReceiver as any).fullAt.set('group:12345', Date.now()-7*60000-1);
+  await f.world.groupReceiver.flushReady();
   assert.equal(f.wakes().length,1);assert.equal(f.events[0].blobs.length,2);
   assert.deepEqual(f.events[0].meta.fileFiles,['hash.txt']);assert.deepEqual(f.events[0].meta.videoFiles,['movie.mp4']);
   assert.match(f.events[0].text,/转发正文/);assert.equal(f.world.inbox.summary().total,0);
+});
+test('batch 唤醒一次带上积压 notice，按时间顺序合并', async t => {
+  const f=fixture(t,'batch',{batchMaxMessages:5});
+  await f.deliver(message(1));
+  await f.deliver({post_type:'notice',notice_type:'group_recall',group_id:12345,user_id:23456,self_id:10001,message_id:99});
+  await f.deliver(message(2,{message:[{type:'at',data:{qq:'10001'}},{type:'text',data:{text:'看这个'}}]}));
+  assert.equal(f.wakes().length,1);
+  assert.equal(f.events[0].meta.noticeCount,1);
+  assert.match(f.events[0].text,/撤回了一条消息/);
+  assert.equal(f.world.inbox.summary().total,0);
 });
 test('防抖后续图片与文件不会丢失；合并投递失败时整批未读保留',async t=>{
   const f=fixture(t,'batch',{wakeDebounceSeconds:3,wakeDebounceMaxMessages:3,idleWakeMinutes:0});
@@ -140,6 +152,8 @@ test('长文本合并转发保留引用和尾部 @，不支持时回退且正文
 test('新面板字段可编辑，唤醒提示与接收模式一致',async t=>{
   const f=fixture(t,'batch');const panel=await f.world.invoke('patch','config',['world:qqbot','@patch',false]);
   assert.ok(panel.properties.some((p:any)=>p.key==='worlds.qqbot.batchMaxMessages'));
+  assert.ok(panel.properties.some((p:any)=>p.key==='worlds.qqbot.batchFullDelayMinutes'));
+  assert.ok(panel.properties.some((p:any)=>p.key==='worlds.qqbot.batchSilenceMinutes'));
   assert.ok(panel.properties.some((p:any)=>p.key==='worlds.qqbot.triggerKeywords'));
   assert.ok(!panel.properties.some((p:any)=>p.key==='worlds.qqbot.wsUrl'));
   assert.match(f.world.envPromptVars()['qq.receiveMode'],/批量模式/);
@@ -148,6 +162,8 @@ test('新面板字段可编辑，唤醒提示与接收模式一致',async t=>{
 test('新鲜群断档消息接入批量队列，陈旧补档仍只入普通未读箱',async t=>{
   const f=fixture(t,'batch',{batchMaxMessages:2,idleWakeMinutes:0});
   await f.deliver(message(1));await f.world.deliverRecovered('group:12345',message(2),false);
+  (f.world.groupReceiver as any).fullAt.set('group:12345', Date.now()-7*60000-1);
+  await f.world.groupReceiver.flushReady();
   assert.equal(f.events.length,1);assert.equal(f.events[0].meta.batchCount,2);
   await f.world.deliverRecovered('group:12345',message(3),true);
   assert.equal(f.events.length,1);assert.equal(f.world.inbox.summary().total,1);
@@ -1019,6 +1035,8 @@ test('合并转发里的图和视频按发言人和顺序送达，被动、主�
       result = await f.call({action:'read',conversation:'group:12345'});
       assert.equal(f.wakes().length, 0);
     } else if (mode === 'batch') {
+      (f.world.groupReceiver as any).fullAt.set('group:12345', Date.now()-7*60000-1);
+      await f.world.groupReceiver.flushReady();
       result = f.events[0];
       assert.equal(f.wakes().length, 1);
       assert.deepEqual(result.meta.videoFiles, ['video-a.mp4']);
@@ -1272,6 +1290,8 @@ test('动画表情归档原始双帧 GIF，消息只携带 JPEG 预览和原件�
     return saved;
   };
   await f.deliver(message(41, { message: [{ type: 'sticker', data: { file: 'https://example.com/sticker.jpg' } }] }));
+  (f.world.groupReceiver as any).fullAt.set('group:12345', Date.now()-7*60000-1);
+  await f.world.groupReceiver.flushReady();
   const original = f.events.find(e => e.type === 'qq.animation');
   assert.equal(original.opts.deliver, false);
   assert.equal(original.meta.platformMessageId, '41');
