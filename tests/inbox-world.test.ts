@@ -561,6 +561,42 @@ test('空间评论区分贴主与父评论作者，参数缺失、协议失败�
   assert.deepEqual(calls.pop(), ['custom_comment', { ...body, target_uin: 23456 }]);
 });
 
+test('空间评论使用说说 tid 和最近列表的贴主，重复编号与跨账号列表不会错投', async t => {
+  const f = fixture(t, 'active', { qzone: { enabled: true } });
+  f.world.initQzone();
+  const tool = f.world.tools().find((v: any) => v.name === 'qq_qzone');
+  const calls: any[] = [];
+  f.world.driver.callApi = async (action: string, params: any) => {
+    calls.push([action, params]);
+    if (action === 'get_qzone_feeds') return { feeds: [
+      { key: 'feed-key', tid: 'real-post', uin: '23456' },
+      { key: 'legacy-post', uin: 34567 },
+      { key: 'duplicate', uin: 23456 }, { key: 'duplicate', uin: 34567 },
+    ] };
+    if (action === 'comment_qzone' && params.tid === 'real-post' && params.target_uin !== 23456) {
+      throw new Error('retcode=100');
+    }
+    return {};
+  };
+  const invoke = (args: any) => tool.handler(args, {});
+  const reply = (tid: string, extra = {}) => invoke({ action: 'reply', tid, content: '你好', ...extra });
+  const list = await invoke({ action: 'feeds' });
+  assert.match(list, /real-post/);
+  assert.doesNotMatch(list, /feed-key/);
+  assert.match(await reply('real-post'), /已对动态/);
+  assert.deepEqual(calls.at(-1), ['comment_qzone', { tid: 'real-post', content: '你好', target_uin: 23456 }]);
+  await invoke({ action: 'detail', tid: 'legacy-post' });
+  assert.deepEqual(calls.at(-1), ['get_qzone_msg_detail', { tid: 'legacy-post', target_uin: 34567 }]);
+  const count = calls.length;
+  assert.match(await reply('duplicate'), /贴主不明确/);
+  assert.equal(calls.length, count);
+  await reply('duplicate', { uin: 34567 });
+  assert.equal(calls.at(-1)[1].target_uin, 34567);
+  f.world.identity.selfId++;
+  await invoke({ action: 'detail', tid: 'legacy-post' });
+  assert.deepEqual(calls.at(-1), ['get_qzone_msg_detail', { tid: 'legacy-post' }]);
+});
+
 test('空友爱看开关热生效，已注册工具与在途读取遵守当前设置', async t => {
   const f = fixture(t, 'active', { qzone: { enabled: true } });
   f.world.initQzone();

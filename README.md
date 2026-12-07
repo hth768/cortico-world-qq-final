@@ -335,9 +335,9 @@ interface VoiceProvider {
 - `qq_reminder（action=cancel）`：取消一条提醒（`id` 或 `all=true` 取消全部）。
 - `qq_qzone（action=post）`：发表 QQ 空间动态（说说）。参数 `content`（正文，必填，由模型自行生成后传入）、`topic`（话题）、`images`（附图数组，支持公开 HTTP(S)、base64://、图片 data URI 和库内标记，例如 `images: ["[图片:封面.png]", "[表情包:微笑.gif]"]`；本地图支持 PNG/JPEG/GIF/WebP，内联数据合计上限 8 MiB。任一张无效则不发布，显式空数组表示纯文字）、`permission`（可见权限 `ugc_right`，默认 1=公开）。后台自动冒泡由 `qzone.tickSec`/`chancePerTick` 触发主模型生成并发布，工具本身不自动生成文案。
 - `qq_qzone（action=delete）`：删除指定 `tid` 的动态。
-- `qq_qzone（action=reply）` 用 `tid` 和 `content` 发表评论。评论好友动态时还须传入 `feeds` 返回的动态作者 `uin`。协议端支持楼中楼时，可从 `detail` 取出父评论的 `comment_id` 和作者 `comment_uin`，成对传入。
+- `qq_qzone（action=reply）` 用 `tid` 和 `content` 发表评论。评论好友动态时可传入 `feeds` 返回的贴主 `uin`。若只传 `tid`，插件会从当前账号最近一次成功读取的动态列表补全贴主；列表内有歧义时会要求指定 `uin`。对列表外的好友动态请显式指定贴主，自家动态可省略。协议端支持楼中楼时，可从 `detail` 取出父评论的 `comment_id` 和作者 `comment_uin`，成对传入。
 - `qq_qzone（action=detail）`：查看一条动态的详情与全部评论（`tid` + `uin`=动态作者 QQ 号，均来自 `feeds` 返回；自家动态 `uin` 可省略）。评论已规整为 `{commentId, uin, name, time, content, replies[]}`，内联 @ 标记转为可读的 `@昵称(uin:xxx)`；模型拿到评论者 uin 后用 `action=reply` + content 里 @对方 即可回复。依赖 SnowLuma `get_qzone_msg_detail`（NapCat 不一定提供，失败会返回 error）。
-- `qq_qzone（action=feeds）`：拉取 QQ 空间好友动态（feed）列表（`num`，默认 5）。返回每条动态的 `tid`（=feed 句柄 `key`）、`uin`、`nickname`、`time`、`text`（HTML 已剥为纯文本）；把 `tid`/`uin` 传给 `action=detail` 看评论、传给 `action=reply` 发评论。
+- `qq_qzone（action=feeds）`：拉取 QQ 空间好友动态（feed）列表（`num`，默认 5）。返回每条动态的 `tid`（优先取协议端的说说 `tid`，旧接口回退到 `key`）、`uin`、`nickname`、`time`、`text`（HTML 已剥为纯文本）；把 `tid`/`uin` 传给 `action=detail` 看评论、传给 `action=reply` 发评论。
 - `qq_qzone（action=status）`：返回空间功能开关、今日已发数/配额、待回评等状态。
 
 开启 QQ 空间后，可以让 AI「看看空友爱看里有什么」「给刚才那条点赞」或「把那条转到我的空间，附一句……」。转发目的地是机器人账号的 QQ 空间。需要协议端支持对应的空友爱看接口，可以先用 `public_capabilities` 查询当前账号入口。
@@ -495,7 +495,7 @@ npm 安装包以 `dist/index.js` 为入口，不包含 `src/` 是预期行为。
 - 辅助视觉默认关闭。开启需自备一个 OpenAI 兼容 VLM 服务：在配置里填好 `vision.endpoint` / `vision.apiKeySecret` / `vision.model` 三项（密钥值放部署密钥库）。注意这与默认开启的「图片作为模型附件」是**两条看图的路**，同时开会重复花钱——主模型本身能看图时，关掉辅助视觉即可。
 - QQ 空间功能依赖 NapCat/SnowLuma 的 `send_qzone_msg` / `delete_qzone_msg` / `get_qzone_feeds` / `comment_qzone`；部分协议端版本未暴露空间 API，开启后调用会失败（可在控制台看错误）。
 - 评论失败或结果不明确时，先用 `detail` 核对是否已发表、作者和动态编号是否匹配，避免重复发布。只有协议端使用其他接口名时才调整 `qzone.commentAction`。
-- `qq_qzone（action=feeds）` 返回好友动态正文（不含评论）；用 `action=detail`（`tid`+`uin`）拉取单条动态的全部评论——走 SnowLuma 的 `get_qzone_msg_detail`（用户实测可用；NapCat 不一定提供该接口，失败时 detail 会返回 error 提示）。feed 句柄字段在协议端叫 `key`，本扩展已映射为工具里的 `tid`。
+- `qq_qzone（action=feeds）` 返回好友动态正文（不含评论）；用 `action=detail`（`tid`+`uin`）拉取单条动态的全部评论——走 SnowLuma 的 `get_qzone_msg_detail`（用户实测可用；NapCat 不一定提供该接口，失败时 detail 会返回 error 提示）。只有旧接口缺少说说 `tid` 时，才使用 feed 的 `key`。
 - 动态/评论文案由主模型（部署的 provider）生成，无独立配置项；开启自动动态/自动评论只需在控制台打开对应开关（需重启生效），由后台 tick / 评论事件触发主模型经本工具发布。
 
 接收普通文件时，上报直链下载失败会通过群/私聊文件 ID 刷新地址并重试一次；多文件消息逐个记录保存结果，失败文件明确标注未保存，不会使用后续文件的编号。文件资料库仅保存和管理文件，不代表已解析 PDF、Office 等文件正文。

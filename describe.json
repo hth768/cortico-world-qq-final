@@ -621,7 +621,7 @@
           },
           "uin": {
             "type": "number",
-            "description": "【detail/reply】贴主的 QQ 号，取自 feeds 的 uin。好友动态必填，自己的动态可省略。"
+            "description": "【detail/reply】贴主 QQ 号。最近一次 feeds 中能唯一确定时自动补全；其他好友动态请显式传入。"
           },
           "comment_uin": {
             "type": "number",

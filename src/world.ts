@@ -3861,7 +3861,7 @@ export class QQWorld implements World {
           images: { type: 'array', items: { type: 'string' }, description: '【post】附图数组：公开 HTTP(S)、base64://、data:image/...;base64 或 [图片:文件名] / [表情包:文件名]。内联合计最多 8 MiB，不接受任意路径；[] 表示不配图。' },
           permission: { type: 'number', description: '【post】可见权限 ugc_right，默认 1=公开。' },
           tid: { type: 'string', description: '【delete/reply/detail】动态 tid（来自 feeds 返回、post 返回或 status 最近列表）。' },
-          uin: { type: 'number', description: '【detail/reply】贴主的 QQ 号，取自 feeds 的 uin。好友动态必填，自己的动态可省略。' },
+          uin: { type: 'number', description: '【detail/reply】贴主 QQ 号。最近一次 feeds 中能唯一确定时自动补全；其他好友动态请显式传入。' },
           comment_uin: { type: 'number', description: '【reply】父评论作者的 QQ 号（取自 detail）。' },
           comment_id: { type: 'string', description: '【reply】父评论 id（取自 detail）。楼中楼须和 comment_uin 成对提供，一级评论省略。' },
           num: { type: 'number', description: '【feeds】返回条数，默认 5。' },
@@ -3917,8 +3917,7 @@ export class QQWorld implements World {
           case 'detail': {
             const tid = String(args.tid ?? '');
             if (!tid) return '缺少 tid（动态 id，来自 feeds 返回）。';
-            const uin = typeof args.uin === 'number' && Number.isFinite(args.uin) && args.uin > 0 ? args.uin : undefined;
-            const r = await this.qzone.getDetail(tid, uin);
+            const r = await this.qzone.getDetail(tid, args.uin);
             if (!r.ok) return `获取详情失败：${r.error ?? '未知错误'}`;
             const d = r.detail!;
             const comments = d.comments.length

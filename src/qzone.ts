@@ -77,6 +77,11 @@ interface QZoneState {
 
 export type QZonePostResult = { ok: true; tid?: string; text?: string } | { ok: false; error: string };
 
+function validUin(value: unknown): boolean {
+  return (typeof value === 'number' || typeof value === 'string')
+    && /^[1-9]\d*$/.test(String(value)) && Number.isSafeInteger(Number(value));
+}
+
 /** 模型提供的远程附图只允许访问公开 HTTP(S) 地址，拒绝本机、私网和云元数据地址。 */
 function isPublicImageUrl(value: string): boolean {
   try {
@@ -129,6 +134,8 @@ export class QZonePoster {
   private readonly allowsCommentReplies: () => boolean;
   private readonly pushEvent: (e: QZoneEventEnvelope) => void;
   private readonly requestLLM: (nudge: string, kind: 'post' | 'reply', meta?: Record<string, unknown>) => void;
+  private readonly identity: QZonePosterOptions['identity'];
+  private recentFeedOwners?: { selfId: number; owners: Map<string, number | null> };
   readonly publicFeed: PublicQZone;
 
   private state: QZoneState = { dailyCount: 0, replyDailyCount: 0, day: '', lastReplyAt: 0, lastPosts: [] };
@@ -147,6 +154,7 @@ export class QZonePoster {
     this.allowsCommentReplies = opts.allowsCommentReplies;
     this.pushEvent = opts.pushEvent;
     this.requestLLM = opts.requestLLM;
+    this.identity = opts.identity;
     this.publicFeed = new PublicQZone(opts.callApi, () => opts.identity()?.selfId);
     this.load();
   }
@@ -171,6 +179,7 @@ export class QZonePoster {
   }
 
   stop(): void {
+    this.recentFeedOwners = undefined;
     if (this.timer) {
       clearInterval(this.timer);
       this.timer = undefined;
@@ -228,15 +237,25 @@ export class QZonePoster {
     return permArg !== undefined && permArg !== null ? map(permArg) : map(cfgPerm);
   }
 
-  /** NapCat 缺省 target_uin 时定位本账号的动态。楼中楼须同时指定父评论及其作者。 */
+  private postOwner(tid: string, explicit: unknown): { uin?: number; error?: string } {
+    if (explicit !== undefined) {
+      return validUin(explicit) ? { uin: Number(explicit) } : { error: 'uin 必须是动态作者的 QQ 号（见 feeds）。' };
+    }
+    const recent = this.recentFeedOwners;
+    if (!recent || recent.selfId !== this.identity()?.selfId) return {};
+    const owner = recent.owners.get(tid);
+    if (owner === null) return { error: '此 tid 对应的贴主不明确，请传入 feeds 中目标动态的 uin。' };
+    return { uin: owner };
+  }
+
+  /** 楼中楼须同时指定父评论及其作者；target_uin 始终指动态贴主。 */
   async replyComment(commentId: string, text: string, tid?: string, uin?: unknown, commentUin?: unknown): Promise<{ ok: true } | { ok: false; error: string }> {
     if (!this.cfg.enabled) return { ok: false, error: 'QQ空间未启用' };
     if (!text?.trim()) return { ok: false, error: '评论内容为空。' };
     tid = tid?.trim();
     if (!tid) return { ok: false, error: '缺少 tid（动态 id）。' };
-    const validUin = (value: unknown) => (typeof value === 'number' || typeof value === 'string')
-      && /^[1-9]\d*$/.test(String(value)) && Number.isSafeInteger(Number(value));
-    if (uin !== undefined && !validUin(uin)) return { ok: false, error: 'uin 必须是动态作者的 QQ 号（见 feeds）。' };
+    const owner = this.postOwner(tid, uin);
+    if (owner.error) return { ok: false, error: owner.error };
     commentId = commentId.trim();
     if ((commentId || commentUin !== undefined) && (!commentId || !validUin(commentUin))) {
       return { ok: false, error: '楼中楼回复须同时提供 comment_id 和 comment_uin（父评论作者 QQ 号，见 detail）。发表一级评论时请省略这两个参数。' };
@@ -246,14 +265,14 @@ export class QZonePoster {
     try {
       const result = await this.callApi(action, {
         tid, content: text,
-        ...(uin !== undefined ? { target_uin: Number(uin) } : {}),
+        ...(owner.uin !== undefined ? { target_uin: owner.uin } : {}),
         ...(commentId ? { comment_id: commentId, comment_uin: Number(commentUin) } : {}),
       }) as { parent_comment_id?: string; parent_comment_uin?: number } | null;
       if (commentId && (String(result?.parent_comment_id) !== commentId || Number(result?.parent_comment_uin) !== Number(commentUin))) {
         return { ok: false, error: '协议端未确认回复到指定父评论，可能已发表一级评论。请先用 detail 核对，勿自动重试。' };
       }
     } catch (e) {
-      return { ok: false, error: `${e instanceof Error ? e.message : String(e)}。请用 detail 核对是否已发表，勿自动重试。好友动态须传 feeds 返回的贴主 uin，省略时默认本账号。再检查评论权限及协议端版本是否支持 ${action}（可在 qzone.commentAction 调整）。` };
+      return { ok: false, error: `${e instanceof Error ? e.message : String(e)}。请用 detail 核对是否已发表，勿自动重试。此次贴主 uin：${owner.uin ?? '未指定，协议端默认本账号'}。请核对动态作者、评论权限及协议端是否支持 ${action}。` };
     }
     this.log.info('replied comment', { commentId, tid });
     return { ok: true };
@@ -262,15 +281,16 @@ export class QZonePoster {
   /**
    * 拉取一条动态的详情与全部评论（SnowLuma `get_qzone_msg_detail`；NapCat 不一定提供，失败会返回 error）。
    * @param tid 动态 id（来自 feeds 返回或 post 回执）
-   * @param uin 动态作者（贴主）QQ 号，来自 feeds 返回；查好友动态时必传，自家动态可省略。
+   * @param uin 动态作者 QQ 号。最近列表内可自动补全，自家动态可省略。
    */
-  async getDetail(tid: string, uin?: number): Promise<{ ok: boolean; detail?: QZonePostDetail; error?: string }> {
+  async getDetail(tid: string, uin?: unknown): Promise<{ ok: boolean; detail?: QZonePostDetail; error?: string }> {
     if (!this.cfg.enabled) return { ok: false, error: 'QQ空间未启用' };
     const tidStr = String(tid ?? '').trim();
     if (!tidStr) return { ok: false, error: '缺少 tid（动态 id，来自 feeds 返回）。' };
     const params: Record<string, unknown> = { tid: tidStr };
-    const u = Number(uin);
-    if (Number.isFinite(u) && u > 0) params.target_uin = u;
+    const owner = this.postOwner(tidStr, uin);
+    if (owner.error) return { ok: false, error: owner.error };
+    if (owner.uin !== undefined) params.target_uin = owner.uin;
     let raw: unknown;
     try {
       raw = await this.callApi('get_qzone_msg_detail', params);
@@ -317,23 +337,34 @@ export class QZonePoster {
   async getFeeds(num: number): Promise<{ ok: boolean; feeds?: unknown[]; hasMore?: boolean; error?: string }> {
     if (!this.cfg.enabled) return { ok: false, error: 'QQ空间未启用' };
     // NapCat/SnowLuma 用 get_qzone_feeds，参数为 { page_num, count }。
+    const selfId = this.identity()?.selfId;
     let raw: unknown;
     try {
       raw = await this.callApi('get_qzone_feeds', { page_num: 1, count: num });
     } catch (e) {
       return { ok: false, error: `获取动态列表失败：${e instanceof Error ? e.message : String(e)}` };
     }
-    // driver.callApi 已解包：raw 即 data（{ feeds, has_more }）；feed 句柄字段是 key（非 tid）。
+    // driver.callApi 已解包：raw 即 data（{ feeds, has_more }）。
     const data = (raw ?? {}) as { feeds?: Array<Record<string, unknown>>; has_more?: boolean };
-    // 条目含 HTML 片段，剥标签给模型可读文本；tid 映射为 key 供评论/点赞/删除动作定位该动态。
+    // 新版协议可同时返回列表条目的 key 和说说的 tid；评论和详情使用说说的编号。
     const feeds = (data.feeds ?? []).map((f) => ({
-      tid: f.key ?? f.tid,
+      tid: typeof f.tid === 'string' && f.tid.trim() ? f.tid.trim() : f.key ?? f.tid,
       uin: f.uin,
       nickname: f.nickname,
       time: f.time,
       appid: f.appid,
       text: typeof f.html === 'string' ? QZonePoster.stripHtml(String(f.html)) : (typeof f.content === 'string' ? f.content : ''),
     }));
+    if (selfId && selfId === this.identity()?.selfId) {
+      const owners = new Map<string, number | null>();
+      for (const feed of feeds) {
+        const tid = String(feed.tid ?? '').trim();
+        if (!tid) continue;
+        const owner = validUin(feed.uin) ? Number(feed.uin) : null;
+        owners.set(tid, owners.has(tid) && owners.get(tid) !== owner ? null : owner);
+      }
+      this.recentFeedOwners = { selfId, owners };
+    }
     return { ok: true, feeds, hasMore: !!data.has_more };
   }
 
