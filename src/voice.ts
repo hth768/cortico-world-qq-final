@@ -43,6 +43,7 @@ export interface RuntimeVoiceCfg {
   voiceBaseUrl: string;
   /** custom 供应商的 API Key（已解析）。 */
   voiceApiKey: string;
+  voiceApiKeySecret?: string;
   /** custom 供应商的音色/声音名（仅当所选模型支持时填写，如 tongtong）。 */
   voiceVoice: string;
   /** custom 供应商的 TTS 模型名（OpenAI 兼容 /audio/speech 用，缺省 tts-1）。 */
@@ -224,18 +225,28 @@ export async function fetchQqVoiceBytes(url: string, timeoutMs: number): Promise
   }
 }
 
+function remoteVoiceReady(cfg: RuntimeVoiceCfg, log: VoiceLog): boolean {
+  if (!cfg.voiceBaseUrl.trim()) {
+    log.warn(`[voice] ${cfg.provider} 缺少语音模型网址`);
+    return false;
+  }
+  if (!cfg.voiceApiKey.trim()) {
+    const variable = cfg.voiceApiKeySecret?.trim() || 'VOICE_API_KEY';
+    log.warn(`[voice] ${cfg.provider} 从 Cortico 密钥库读取变量 ${variable} 时未取得 API Key，请检查「语音 API Key 变量」。`);
+    return false;
+  }
+  return true;
+}
+
 /** OpenAI 兼容 TTS。requireKey=false 时允许免 Key（本地服务）。extra 合并进请求体。 */
 async function openAiSynthesize(
   ctx: VoiceSynthCtx,
   opts: { requireKey: boolean; extra: Record<string, unknown> },
 ): Promise<RecordSeg | null> {
   const { cfg, text, log } = ctx;
+  if (opts.requireKey && !remoteVoiceReady(cfg, log)) return null;
   if (!cfg.voiceBaseUrl) {
     log.warn('[voice] 未配置语音模型网址，回退');
-    return null;
-  }
-  if (opts.requireKey && !cfg.voiceApiKey) {
-    log.warn('[voice] 该供应商需配置「API Key」，回退');
     return null;
   }
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -271,17 +282,47 @@ const customProvider: VoiceProvider = {
   // ASR 已统一到顶层 asr.* 共享引擎（侧车 /asr）；custom 供应商仅做 TTS。收语音回退到 OneBot 原生 translate_record。
   transcribe: (ctx) => nativeProvider.transcribe(ctx),
   synthesize: (ctx) => openAiSynthesize(ctx, { requireKey: true, extra: ctx.cfg.voiceExtraTts }),
-  checkDeps(cfg: RuntimeVoiceCfg, log: VoiceLog): boolean {
-    if (!cfg.voiceBaseUrl || !cfg.voiceApiKey) {
-      log.warn('[voice] custom 供应商需配置「语音模型网址」与「API Key」，否则回退文字');
-      return false;
-    }
-    return true;
-  },
+  checkDeps: remoteVoiceReady,
 };
 
 // 注册 custom 供应商（配置页可切）。
 registerVoiceProvider(customProvider);
+
+function breezeReady(cfg: RuntimeVoiceCfg, log: VoiceLog): boolean {
+  if (!remoteVoiceReady(cfg, log)) return false;
+  if (cfg.voiceVoice.trim()) return true;
+  log.warn('[voice] breeze 需要在「音色」填写 voice_id');
+  return false;
+}
+
+registerVoiceProvider({
+  id: 'breeze',
+  transcribe: nativeProvider.transcribe,
+  checkDeps: breezeReady,
+  async synthesize({ cfg, text, log }) {
+    if (!breezeReady(cfg, log)) return null;
+    const base = cfg.voiceBaseUrl.trim().replace(/\/+$/, '');
+    const voice = encodeURIComponent(cfg.voiceVoice.trim());
+    try {
+      const response = await fetch(`${base}/text-to-speech/${voice}?output_format=mp3&delivery=sync`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'audio/mpeg', 'xi-api-key': cfg.voiceApiKey },
+        body: JSON.stringify({ ...cfg.voiceExtraTts, text }),
+        redirect: 'error',
+        signal: AbortSignal.timeout(cfg.voiceTimeout),
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      if (/json|^text\//i.test(response.headers.get('content-type') || '')) throw new Error('响应未包含音频');
+      const audio = Buffer.from(await response.arrayBuffer());
+      if (!audio.length) throw new Error('收到空音频');
+      return { type: 'record', data: { file: `base64://${audio.toString('base64')}` } };
+    } catch (err) {
+      log.warn('[voice] Breeze TTS 失败', String(err));
+      return null;
+    }
+  },
+});
+
 
 /* ------------------------------------------------------------------ *
  * 供应商：local（本地/自建模型，OpenAI 兼容音频端点，免 API Key）

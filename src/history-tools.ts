@@ -16,11 +16,7 @@ export function makeHistoryTools(ctx: HistoryCtx): ToolDef[] {
     {
       name: 'qq_history',
       tags: ['read'],
-      description:
-        '聊天历史查询系列（用一个 action 选子功能）：' +
-        'recent=查某个群或私聊本地已收录的消息（按时间倒序）；' +
-        'search=在本地已收录的 QQ 消息中按关键词检索（keyword 必填）。' +
-        '仅覆盖已投递和已查收归档的消息。hybrid/active 的积压未读请用 qq_inbox 查看，可用 read 的 order=newest 接上最新话题。',
+      description: 'recent 按时间倒序查会话记录，search 按关键词查已归档消息。积压未读用 qq_inbox。',
       parameters: {
         type: 'object',
         properties: {

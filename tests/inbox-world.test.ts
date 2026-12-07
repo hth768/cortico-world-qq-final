@@ -7,6 +7,8 @@ import { pathToFileURL } from 'node:url';
 import { QQWorld } from '../src/world.ts';
 import { QQ_DEFAULTS } from '../src/config.ts';
 import sharp from 'sharp';
+import { animationMime } from '../src/image-attachments.ts';
+import { getVoiceProvider } from '../src/voice.ts';
 
 // 可用同一组行为测试校验实际打包入口；仍只连接假宿主与假协议端。
 const releaseRoot = process.env.QQ_FINAL_TEST_PACKAGE;
@@ -443,7 +445,7 @@ test('文件上传通知下载失败不再误报为协议未提供地址', async
 test('手动收藏指定消息的第 N 张图片，与自动收藏去重、标注和发送共用同一库', async (t) => {
   const { StickerStore } = await import('../src/sticker.ts');
   const { existsSync, mkdirSync, writeFileSync } = await import('node:fs');
-  const f = fixture(t, 'active', { imageTransport: 'base64', sendIntervalMs: 0 });
+  const f = fixture(t, 'active', { imageTransport: 'base64', sendIntervalMs: 0, deliverImageAttachments: false });
   const dir = f.world.dataDir;
   const storeDir = join(dir, '收藏夹');
   const store = new StickerStore(storeDir, { ...f.config.vision, enabled: false }, f.world.log, dir);
@@ -1204,4 +1206,82 @@ test('同群并发发送不能穿过限速窗口，失败释放占用，其他�
   });
   assert.equal(await pending, 'sent');
   assert.notEqual(await w.guardedSend(a, sent), 'sent');
+});
+
+
+test('时间面板控制 qq.now 精度；旧配置和无效时区都默认到分钟', t => {
+  const f = fixture(t);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 11, 7, 8, 9, 10) });
+  const now = () => f.world.envPromptVars()['qq.now'];
+  const first = now();
+  assert.match(first, /16:09（/);
+  t.mock.timers.tick(1000);
+  assert.equal(now(), first);
+  f.config.timeShowSeconds = true;
+  assert.match(now(), /16:09:11（/);
+  f.config.timeShowSeconds = false;
+  f.config.timezone = 'invalid/timezone';
+  assert.match(now(), /\d{2}:\d{2}（/);
+  assert.doesNotMatch(now(), /\d{2}:\d{2}:\d{2}/);
+});
+
+test('动画表情归档原始双帧 GIF，消息只携带 JPEG 预览和原件句柄', async t => {
+  const f = fixture(t, 'batch', { batchMaxMessages: 1, idleWakeMinutes: 0 });
+  const gif = Buffer.from('47494638396101000100800000000000ffffff21f904000a0000002c000000000100010000020244010021f904000a0000002c00000000010001000002024c01003b', 'hex');
+  f.world.fetchBytes = async () => gif;
+  const push = f.world.host.pushEvent;
+  f.world.host.pushEvent = async (event: any, opts: any) => {
+    const saved = await push(event, opts);
+    if (event.type === 'qq.animation') return { ...saved, blobs: [{ handle: 'log:original.gif' }] };
+    return saved;
+  };
+  await f.deliver(message(41, { message: [{ type: 'sticker', data: { file: 'https://example.com/sticker.jpg' } }] }));
+  const original = f.events.find(e => e.type === 'qq.animation');
+  assert.equal(original.opts.deliver, false);
+  assert.equal(original.meta.platformMessageId, '41');
+  assert.equal(original.blobs[0].mime, 'image/gif');
+  assert.deepEqual(original.blobs[0].bytes, gif);
+  assert.equal((await sharp(original.blobs[0].bytes).metadata()).pages, 2);
+  assert.equal(f.wakes().length, 1);
+  assert.match(f.wakes()[0].text, /log:original\.gif/);
+  assert.deepEqual(f.wakes()[0].blobs.map((b: any) => b.mime), ['image/jpeg']);
+  assert.equal((await sharp(f.wakes()[0].blobs[0].bytes).metadata()).format, 'jpeg');
+
+  const webp = await sharp(gif, { animated: true }).webp().toBuffer();
+  assert.equal(animationMime(webp), 'image/webp');
+  const still = await sharp(gif).webp().toBuffer();
+  assert.equal(animationMime(still), undefined);
+  const png = await sharp(gif).png().toBuffer();
+  assert.equal(animationMime(png), undefined);
+  const animationControl = Buffer.from('000000086163544c0000000200000000f38d9370', 'hex');
+  assert.equal(animationMime(Buffer.concat([png.subarray(0, 33), animationControl, png.subarray(33)])), 'image/apng');
+});
+
+test('Breeze 使用音色路径和密钥头；缺少密钥时报告变量名并在发送前返回', async t => {
+  const f = fixture(t);
+  const cfg = { ...f.world.voiceRuntime(), provider: 'breeze', voiceBaseUrl: 'https://example.com/v1/',
+    voiceVoice: '声音 1', voiceApiKeySecret: 'TEST_VOICE_SECRET', voiceApiKey: 'test-only' };
+  const warnings: string[] = [];
+  const log = { info() {}, warn: (msg: string) => { warnings.push(msg); } };
+  const request = t.mock.method(globalThis, 'fetch', async (url, init) => {
+    const endpoint = new URL(url);
+    assert.equal(endpoint.pathname, '/v1/text-to-speech/' + encodeURIComponent(cfg.voiceVoice));
+    assert.equal(endpoint.search, '?output_format=mp3&delivery=sync');
+    assert.equal(init.method, 'POST');
+    assert.equal(init.headers['xi-api-key'], cfg.voiceApiKey);
+    assert.equal(init.headers.Authorization, undefined);
+    assert.deepEqual(JSON.parse(init.body), { text: '测试' });
+    return new Response('ID3', { headers: { 'content-type': 'audio/mpeg' } });
+  });
+  const ctx = { cfg, log, text: '测试', address: 'private:23456', driver: f.world.driver };
+  const record = await getVoiceProvider('breeze').synthesize(ctx);
+  assert.equal(record?.data.file, 'base64://SUQz');
+  cfg.voiceApiKey = '';
+  for (const provider of ['breeze', 'custom']) {
+    cfg.provider = provider;
+    assert.equal(await getVoiceProvider(provider).synthesize(ctx), null);
+    assert.match(warnings.at(-1)!, /TEST_VOICE_SECRET/);
+  }
+  assert.equal(request.mock.callCount(), 1);
+  assert.doesNotMatch(warnings.join(' '), /test-only/);
 });

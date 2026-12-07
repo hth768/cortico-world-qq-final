@@ -228,6 +228,7 @@ export interface QQWorldConfig {
     idleToEndSec: number;
   };
   /** 时区，用于时间戳与 env 提示。 */
+  timeShowSeconds: boolean;
   timezone: string;
   /** 作息功能：按真实时间切换「睡眠/午休/活跃」状态，睡眠段暂停主动冒泡并到点播报。 */
   routine: RoutineConfig;
@@ -474,6 +475,7 @@ export const QQ_DEFAULTS: QQWorldConfig = {
     maxConsecutiveBotTurns: 5,
     idleToEndSec: 300,
   },
+  timeShowSeconds: false,
   timezone: 'Asia/Shanghai',
   routine: {
     enabled: false,
@@ -562,6 +564,7 @@ export const QQ_CONFIG_GROUP: ConfigGroup = {
         'x-hot': false,
         description: 'reverse=Cortico 开 WS 服务端等 NapCat 反向连（fat-fish 风格）；forward=Cortico 主动连 NapCat 的 wsUrl。',
       },
+      'worlds.qqbot.timeShowSeconds': { type: 'boolean', title: '当前时间精确到秒', 'x-hot': true, description: '默认显示到分钟。开启后，注入对话的当前时间显示到秒。' },
       'worlds.qqbot.timezone': {
         type: 'string',
         title: '时区',
@@ -782,14 +785,14 @@ export const QQ_PATCH_KEYS: string[] = [
   'worlds.qqbot.voice.enabled': { type: 'boolean', title: '启用语音', 'x-hot': true, description: '总开关：关闭则完全不处理语音（收按原方式、发只文字）。控制台「语音收发」面板可实时切换。' },
   'worlds.qqbot.voice.provider': {
     type: 'string', title: '实现方式', enum: voiceProviderIds(), 'x-hot': false,
-    description: '语音供应商（实现方式）：下拉项由 voice.ts 注册的供应商动态生成。native=OneBot 原生 translate_record/tts（零依赖）；custom=用配置页填写的模型网址+API Key 对接远程 OpenAI 兼容音频服务；local=本地/自建模型（免 API Key，慢推理可加超时，支持额外参数做声音克隆/设计，如 VoxCPM2 经 vLLM-Omni）；voxcpm=本地 VoxCPM2 TTS 服务（自有接口，音色用自然语言描述，免 API Key，收语音回退 native 识别）。新增供应商只需在 voice.ts 用 registerVoiceProvider 注册。',
+    description: '语音供应商（实现方式）：下拉项由 voice.ts 注册的供应商动态生成。native=OneBot 原生 translate_record/tts（零依赖）；breeze=Breeze TTS（需基址、密钥变量和音色 ID）；custom=用配置页填写的模型网址+API Key 对接远程 OpenAI 兼容音频服务；local=本地/自建模型（免 API Key，慢推理可加超时，支持额外参数做声音克隆/设计，如 VoxCPM2 经 vLLM-Omni）；voxcpm=本地 VoxCPM2 TTS 服务（自有接口，音色用自然语言描述，免 API Key，收语音回退 native 识别）。新增供应商只需在 voice.ts 用 registerVoiceProvider 注册。',
   },
   'worlds.qqbot.voice.asr': { type: 'boolean', title: '收语音转文字', 'x-hot': false, description: '开启后，用户发语音会被转成文字进入对话（文字更可靠、可检索）。' },
   'worlds.qqbot.voice.tts': { type: 'boolean', title: '允许主模型发语音', 'x-hot': false, description: '开启后，主模型可在 qq_send 中将 voice 设为 true，把回复合成为语音；是否发语音由主模型结合上下文直接决定。' },
   'worlds.qqbot.voice.audioFallback': { type: 'boolean', title: 'ASR 失败回退音频', 'x-hot': false, description: 'ASR 取不到文字时，把音频作为 blob 丢给多模态模型听（需模型支持 audio/wav）。' },
-  'worlds.qqbot.voice.voiceBaseUrl': { type: 'string', title: '语音模型网址', 'x-hot': false, description: '选 custom / local 供应商时必填：OpenAI 兼容音频端点基址。远程如 https://open.bigmodel.cn/api/paas/v4 或 https://api.openai.com/v1；本地如 http://localhost:8000/v1（VoxCPM2 经 vLLM-Omni）。ASR 走 {网址}/audio/transcriptions，TTS 走 {网址}/audio/speech。' },
-  'worlds.qqbot.voice.voiceApiKeySecret': { type: 'string', title: '语音 API Key 变量', 'x-hot': false, description: 'custom 供应商 API Key 所在的环境变量名（密钥在控制台密钥库填写，默认 VOICE_API_KEY）。local 供应商免 API Key，留空即可。' },
-  'worlds.qqbot.voice.voiceVoice': { type: 'string', title: '音色', 'x-hot': false, description: '仅当所选语音模型支持音色时填写（如 tongtong）；留空使用服务商默认音色。' },
+  'worlds.qqbot.voice.voiceBaseUrl': { type: 'string', title: '语音模型网址', 'x-hot': false, description: 'Breeze 填 /text-to-speech 前的基址（含服务所需版本路径）。custom / local 填OpenAI 兼容音频端点基址。远程如 https://open.bigmodel.cn/api/paas/v4 或 https://api.openai.com/v1；本地如 http://localhost:8000/v1（VoxCPM2 经 vLLM-Omni）。ASR 走 {网址}/audio/transcriptions，TTS 走 {网址}/audio/speech。' },
+  'worlds.qqbot.voice.voiceApiKeySecret': { type: 'string', title: '语音 API Key 变量', 'x-hot': false, description: 'custom / breeze 的密钥变量名（密钥在控制台密钥库填写，默认 VOICE_API_KEY）。local 供应商免 API Key，留空即可。' },
+  'worlds.qqbot.voice.voiceVoice': { type: 'string', title: '音色', 'x-hot': false, description: 'Breeze 必填 voice_id。其他供应商仅当所选模型支持音色时填写（如 tongtong）；留空使用服务商默认音色。' },
   'worlds.qqbot.voice.voiceTtsModel': { type: 'string', title: 'TTS 模型名', 'x-hot': false, description: '语音合成模型名（OpenAI 兼容 /audio/speech 用，缺省 tts-1；GLM 用 glm-tts；VoxCPM2 一般为 openbmb/VoxCPM2）。' },
   'worlds.qqbot.voice.voiceTimeout': { type: 'integer', title: 'TTS 请求超时(秒)', minimum: 1, maximum: 1800, 'x-hot': false, description: 'TTS 单次请求最长等待秒数（默认 120）。本地模型推理慢可调大，超时则回退。custom 与 local 共用。ASR 识别超时单独在「语音识别」配置组设置。' },
   'worlds.qqbot.voice.voiceExtraTts': { type: 'string', title: 'TTS 额外参数(JSON)', 'x-hot': false, description: '合并进 /audio/speech 请求体的额外 JSON，用于本地模型高级特性：如 VoxCPM2 声音克隆传 {"reference_audio":"<音频url或base64>"}, 或声音设计传 {"voice_design":"一个温柔的少年音"}。留空 {} 表示无。' },
@@ -945,6 +948,7 @@ export function normalizeConfig(raw: QQConfigSection): QQWorldConfig {
   if (typeof c.stickerPoolForceTag !== 'boolean') c.stickerPoolForceTag = QQ_DEFAULTS.stickerPoolForceTag;
   if (typeof c.stickerPoolSoloEnabled !== 'boolean') c.stickerPoolSoloEnabled = QQ_DEFAULTS.stickerPoolSoloEnabled;
   if (c.imageTransport !== 'auto' && c.imageTransport !== 'path' && c.imageTransport !== 'base64') c.imageTransport = QQ_DEFAULTS.imageTransport;
+  c.timeShowSeconds = c.timeShowSeconds === true;
   if (typeof c.timezone !== 'string' || !c.timezone) c.timezone = QQ_DEFAULTS.timezone;
   if (typeof c.mode !== 'string') c.mode = 'reverse';
   if (typeof c.token !== 'string') c.token = '';
@@ -1057,7 +1061,7 @@ export function normalizeConfig(raw: QQConfigSection): QQWorldConfig {
   if (typeof vc.tts !== 'boolean') vc.tts = true;
   if (typeof vc.audioFallback !== 'boolean') vc.audioFallback = true;
   if (typeof vc.voiceBaseUrl !== 'string') vc.voiceBaseUrl = QQ_DEFAULTS.voice.voiceBaseUrl;
-  if (typeof vc.voiceApiKeySecret !== 'string' || !vc.voiceApiKeySecret) vc.voiceApiKeySecret = QQ_DEFAULTS.voice.voiceApiKeySecret;
+  vc.voiceApiKeySecret = (typeof vc.voiceApiKeySecret === 'string' && vc.voiceApiKeySecret.trim()) || QQ_DEFAULTS.voice.voiceApiKeySecret;
   if (typeof vc.voiceVoice !== 'string') vc.voiceVoice = QQ_DEFAULTS.voice.voiceVoice;
   if (typeof vc.voiceTtsModel !== 'string' || !vc.voiceTtsModel) vc.voiceTtsModel = QQ_DEFAULTS.voice.voiceTtsModel;
   if (typeof vc.voiceTimeout !== 'number' || !(vc.voiceTimeout > 0)) vc.voiceTimeout = QQ_DEFAULTS.voice.voiceTimeout;

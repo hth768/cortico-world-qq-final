@@ -85,3 +85,15 @@ test('设置面板用明文多行输入中文唤醒词，提交后保留表单�
   assert.deepEqual(writes, [{[keyword]:'小鱼\n你好'}]);
   assert.equal(fields.length, 2);
 });
+
+
+test('旧配置按分钟显示时间，语音密钥变量在读取时去除首尾空格', () => {
+  const raw = structuredClone(QQ_DEFAULTS);
+  delete (raw as Partial<typeof raw>).timeShowSeconds;
+  raw.voice.voiceApiKeySecret = '  TEST_VOICE_KEY  ';
+  const cfg = normalizeConfig(raw);
+  assert.equal(cfg.timeShowSeconds, false);
+  assert.equal(cfg.voice.voiceApiKeySecret, 'TEST_VOICE_KEY');
+  cfg.voice.voiceApiKeySecret = '   ';
+  assert.equal(normalizeConfig(cfg).voice.voiceApiKeySecret, QQ_DEFAULTS.voice.voiceApiKeySecret);
+});

@@ -166,13 +166,14 @@ Cortico 的 **QQ（OneBot v11 / NapCat）** World 扩展。以 `fat-fish` 仓库
 | `affinity.enabled` | `true` | **好感度系统**开关。开启后，与该用户对话时其当前好感度会自动注入上下文、影响态度与分寸；`qq_affinity_*` 工具始终可用 |
 | `admin.enabled` | `false` | **群管理员能力**开关。开启后可在群里执行管理员操作（群撤回 / @全体成员 / 发群通知 / 审核进群 / 给予群头衔 / 禁言 / 全员禁言）。需要 bot 是群管理员或群主，否则 QQ 会拒绝操作；`qq_admin（action=recall/at_all/notice/join_*/title/ban/ban_all/kick）` 工具始终可用，关闭时返回「功能未开启」|
 | `voice.enabled` | `false` | **语音（ASR+TTS）**开关 |
-| `voice.provider` | `native` | 语音供应商（实现方式）。可选项由 `src/voice.ts` 注册表动态生成：`native`=OneBot 原生 `translate_record`/`tts`（零依赖、开箱即用）；`custom`=用「网址+API Key」对接远程 OpenAI 兼容音频服务（GLM/OpenAI/自建等）；`local`=本地/自建模型（OpenAI 兼容、免 API Key、慢推理可加超时、支持额外参数做声音克隆/设计，如 VoxCPM2 经 vLLM-Omni）；`voxcpm`=本地 VoxCPM2 TTS 服务（自有接口 `GET /health`+`POST /tts`，免 Key、音色用自然语言描述，仅做 TTS、收语音回退 `native` 识别，如 Fat-Fish 的 `vox_tts_server.py`）。新增供应商只需在 `voice.ts` 用 `registerVoiceProvider` 注册 |
+| `timeShowSeconds` | `false` | 「时间 → 当前时间精确到秒」控制 `qq.now`。默认显示到分钟，开启后显示到秒，保存后生效。 |
+| `voice.provider` | `native` | 语音供应商（实现方式）。`breeze` 对接 Breeze TTS，需配置基址、密钥变量和音色 ID。可选项由 `src/voice.ts` 注册表动态生成：`native`=OneBot 原生 `translate_record`/`tts`（零依赖、开箱即用）；`custom`=用「网址+API Key」对接远程 OpenAI 兼容音频服务（GLM/OpenAI/自建等）；`local`=本地/自建模型（OpenAI 兼容、免 API Key、慢推理可加超时、支持额外参数做声音克隆/设计，如 VoxCPM2 经 vLLM-Omni）；`voxcpm`=本地 VoxCPM2 TTS 服务（自有接口 `GET /health`+`POST /tts`，免 Key、音色用自然语言描述，仅做 TTS、收语音回退 `native` 识别，如 Fat-Fish 的 `vox_tts_server.py`）。新增供应商只需在 `voice.ts` 用 `registerVoiceProvider` 注册 |
 | `voice.asr` | `true` | 开启语音识别（收到语音→转文字） |
 | `voice.tts` | `true` | 允许主模型通过 `qq_send.voice=true` 发送语音回复 |
 | `voice.audioFallback` | `true` | 当语音合成失败（如本地模型崩溃/超时）时，是否回退为纯文字发送，而不是吞掉这条回复 |
-| `voice.voiceBaseUrl` | `""` | 选 `custom` / `local` 时必填：OpenAI 兼容音频端点基址（远程如 `https://open.bigmodel.cn/api/paas/v4` 或 `https://api.openai.com/v1`；本地如 `http://localhost:8000/v1`）。ASR 走 `{网址}/audio/transcriptions`，TTS 走 `{网址}/audio/speech` |
-| `voice.voiceApiKeySecret` | `VOICE_API_KEY` | `custom` 供应商 API Key 名；值写在部署密钥库（.env）里，由框架 `secret()` 读取。`local` 供应商免 Key，留空即可 |
-| `voice.voiceVoice` | `""` | 音色（仅当所选语音模型支持时填写，如 `tongtong`）；留空用服务商默认 |
+| `voice.voiceBaseUrl` | `""` | Breeze 填 `/text-to-speech` 之前的服务基址。选 `custom` / `local` 时填 OpenAI 兼容音频端点基址（远程如 `https://open.bigmodel.cn/api/paas/v4` 或 `https://api.openai.com/v1`；本地如 `http://localhost:8000/v1`）。ASR 走 `{网址}/audio/transcriptions`，TTS 走 `{网址}/audio/speech` |
+| `voice.voiceApiKeySecret` | `VOICE_API_KEY` | `custom` / `breeze` 供应商的密钥变量名；值写在部署密钥库（.env）里，由框架 `secret()` 读取。`local` 供应商免 Key，留空即可 |
+| `voice.voiceVoice` | `""` | Breeze 必填 voice_id。其他模型的音色（仅当所选语音模型支持时填写，如 `tongtong`）；留空用服务商默认 |
 | `voice.voiceAsrModel` | `whisper-1` | 语音识别模型名（OpenAI 兼容 `/audio/transcriptions`，GLM 用 `glm-asr-2512`） |
 | `voice.voiceTtsModel` | `tts-1` | 语音合成模型名（OpenAI 兼容 `/audio/speech`，GLM 用 `glm-tts`，VoxCPM2 一般为 `openbmb/VoxCPM2`） |
 | `voice.voiceTimeout` | `120` | 请求超时（秒）：TTS/ASR 单次请求最长等待，`custom` 与 `local` 共用，本地推理慢可调大（1~1800） |
@@ -249,16 +250,17 @@ Cortico 的 **QQ（OneBot v11 / NapCat）** World 扩展。以 `fat-fish` 仓库
 
 ### 供应商（实现方式）
 
-`voice.provider` 下拉项由 `src/voice.ts` 的**注册表**动态生成（不是写死），当前内置三档：
+`voice.provider` 下拉项由 `src/voice.ts` 的**注册表**动态生成，当前内置以下供应商：
 
 | 供应商 | 鉴权 | 协议 | 适用场景 |
 |---|---|---|---|
 | `native` | 无 | OneBot 原生 `translate_record` + `tts` | 零依赖、开箱即用；依赖 NapCat 服务端已解码 SILK 等格式 |
+| `breeze` | `xi-api-key` | `POST {voiceBaseUrl}/text-to-speech/{voice_id}?output_format=mp3&delivery=sync` | 基址含服务要求的版本路径；「音色」填 voice_id，「语音 API Key 变量」填密钥库变量名。 |
 | `custom` | 需要 API Key | OpenAI 兼容 `/audio/transcriptions` + `/audio/speech` | 远程模型服务（OpenAI / GLM / 自建兼容服务），配 `voiceBaseUrl`+`voiceApiKeySecret` |
 | `local` | **免 Key** | OpenAI 兼容 `/audio/transcriptions` + `/audio/speech` | 本地/自建模型（如 VoxCPM2 经 vLLM-Omni）；慢推理靠 `voiceTimeout` 加超时；高级特性靠 `voiceExtraTts` 额外参数透传 |
 | `voxcpm` | **免 Key** | 自有接口 `GET /health` + `POST /tts`（返回 48kHz WAV） | 本机已有一份 **VoxCPM2 TTS 服务**（如 Fat-Fish 的 `vox_tts_server.py`）；音色用自然语言描述、免 Key、快；**仅做 TTS，收语音回退 `native` 识别** |
 
-`native` / `custom` / `local` 三档共用同一套 OpenAI 兼容协议：`ASR`=`POST {baseUrl}/audio/transcriptions`（表单 `file`+`model`+额外参数），`TTS`=`POST {baseUrl}/audio/speech`（JSON `model`+`voice`+`input`+额外参数）。`voxcpm` 走自有协议（见下）。
+`custom` / `local` 的 TTS 使用 OpenAI 兼容协议 `POST {baseUrl}/audio/speech`（JSON `model`+`voice`+`input`+额外参数）。`voxcpm` 走自有协议（见下）。
 
 ### 接入本地模型（以 VoxCPM2 为例）
 
@@ -485,6 +487,7 @@ npm 安装包以 `dist/index.js` 为入口，不包含 `src/` 是预期行为。
 - **合并转发消息（不伪造身份）**：`qq_forward_by_id` 工具可按消息编号把本 bot 已接收/发出的多条消息合成**一张**合并转发卡片发出（卡片由本 bot 发出，node 身份只能是 bot 自己；卡片内每条消息用文本标注原始发送者昵称+QQ号并保留原文内容，不伪造任何身份）。需先开启设置 `worlds.qqbot.forwardByMessageId`（默认关闭），且仅能转发本 bot 本地记录内、属于目标会话的消息编号；依赖 OneBot 的 `send_forward_msg` 与 `get_msg`（NapCat/Lagrange/SnowLuma 等主流 OneBot v11 实现大多支持）。受 OneBot 限制，合并卡片无法把 node 身份设成原始发送者，故用「文本标注来源」保留出处。
 - 群成员名片为空时尝试补一次 `get_group_member_info`，但离线名片仍以 NapCat 推送为准。
 - 接收引用时只读取当前账号、当前会话的本地原文。每个插件实例在内存中保留最近 2000 条快照，单条最多 4000 字和 8 张图片引用。原文缺失、编号冲突、重启或引用超时会显示“原消息不可用”。`replyMaxGapSec` 默认 600 秒，设为 0 可取消时间限制。
+- 开启图片附件后，接收 GIF、动画 WebP 和 APNG 时会归档原件。聊天、引用和转发正文带原件 blob 句柄，支持看图的主模型同时收到静态预览。转发卡片受现有附件大小限制。
 - 表情包图片通过 `[表情包:文件名]` 发送，文件需放在 `emojiDir` 配置目录（默认 `<dataDir>/emoji`）。文件名会先精确匹配；漏写或写错 `.gif`/`.png`/`.jpg`/`.jpeg`/`.webp` 扩展名时会自动尝试修正，先查收藏目录，再查表情包目录；仍找不到则整条不发送，回执和日志提示原因。
 - 远程协议端（NapCat/SnowLuma 不在桌宠本机）发送表情包或图片时，`imageTransport=auto` 会把本地文件内联为 `base64://`，避免协议端因无法读取桌面端路径而报 `ENOENT`；同机部署可继续使用本地路径。
 - 中文表情名（如 `[旺柴]`/`[笑哭]`）按 fat-fish 的 `FACE_MAP` 映射到 face id；未知方括号文本原样保留。

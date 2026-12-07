@@ -28,6 +28,7 @@ const TUTORIAL_URL = 'https://github.com/hth768/cortico-world-qq-final/blob/main
 // prefix 为 '@patch' 的面板走服务端白名单（config.ts 的 QQ_PATCH_KEYS），不是路径前缀。
 const MODULES: ModuleSpec[] = [
   { id: 'patch', title: '接收与发送策略', desc: '配置项汇总：批量投递、唤醒词与临时接管、防抖、拆句与发送间隔、表情池。原面板里也能改，这里是集中视图。', group: 'world:qqbot', prefix: '@patch', topOnly: false },
+  { id: 'time', title: '时间', desc: '当前时间的时区与显示精度。', group: 'world:qqbot', prefix: 'worlds.qqbot.time', topOnly: false },
   { id: 'general', title: '连接与监听', desc: 'OneBot 连接参数与监听名单；连接类改动需重启生效。', group: 'world:qqbot', prefix: '', topOnly: true },
   { id: 'vision', title: '视觉', desc: '辅助视觉（VLM）：接收图片时用视觉模型理解。', group: 'world:qqbot', prefix: 'worlds.qqbot.vision.', topOnly: false },
   { id: 'sticker', title: '表情包', desc: '自动收藏表情包：下载消息里的图片并标注情感/用处。', group: 'world:qqbot', prefix: 'worlds.qqbot.sticker.', topOnly: false },
@@ -158,7 +159,8 @@ function makePanel(m: ModuleSpec): WebUiPanel {
         formWrap.appendChild(head);
         for (const def of s.properties) {
           formWrap.appendChild(renderField(ctx, def, s.values[def.key], (v) => {
-            void ctx.setConfig(m.group, { [def.key]: v })
+            const value = def.key === 'worlds.qqbot.voice.voiceApiKeySecret' && typeof v === 'string' ? v.trim() : v;
+            void ctx.setConfig(m.group, { [def.key]: value })
               .then(() => toast('已保存：' + def.key.split('.').pop()))
               .catch((e: unknown) => toast('保存失败：' + (e instanceof Error ? e.message : String(e))));
           }));

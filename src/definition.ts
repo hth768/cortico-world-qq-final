@@ -146,6 +146,10 @@ const EVENTS: EventDescribe[] = [
     },
   },
   {
+    type: 'qq.animation',
+    description: { zh: '已归档的 QQ 动图原件。', en: 'An archived original QQ animation.' },
+  },
+  {
     type: 'qq.forward',
     description: {
       zh: '收到一条合并转发消息。',
