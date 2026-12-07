@@ -6,7 +6,7 @@ import type { QZoneEventEnvelope } from './qzone.ts';
 export type ReceiveMode = 'passive' | 'active' | 'hybrid' | 'batch';
 export type InboxPayload = { kind: 'message'; event: OneBotMessage } | { kind: 'notice'; event: OneBotMessage }
   | { kind: 'qzone'; event: QZoneEventEnvelope };
-export type InboxItem = InboxPayload & { id: number; address: string; receivedAt: number; selfId: number; bytes: number; delivery?: 'batch' | 'wake' | 'idle' | 'follow' };
+export type InboxItem = InboxPayload & { id: number; address: string; receivedAt: number; batchFullSince?: number; selfId: number; bytes: number; delivery?: 'batch' | 'wake' | 'idle' | 'follow' };
 export const INBOX_LIMITS = { perConversation: 200, total: 2000, bytes: 16 * 1024 * 1024, entryBytes: 256 * 1024, ageMs: 7 * 86400_000 };
 
 /** 混合模式只让私聊、明确 @ 自己和戳自己实时到达；主动模式无逐条唤醒例外。 */
@@ -59,6 +59,7 @@ export class QQInbox {
           !['message', 'notice', 'qzone'].includes(item.kind) || !item.event || typeof item.event !== 'object') continue;
         const bytes = Buffer.byteLength(JSON.stringify(item.event));
         if (bytes <= INBOX_LIMITS.entryBytes) this.items.push({ ...item, bytes,
+          batchFullSince: Number.isFinite(item.batchFullSince) && item.batchFullSince <= item.receivedAt ? item.batchFullSince : undefined,
           delivery: ['batch', 'wake', 'idle', 'follow'].includes(item.delivery) ? item.delivery : undefined });
       }
       this.nextId = Math.max(0, ...this.items.map((i) => i.id)) + 1;
@@ -68,14 +69,14 @@ export class QQInbox {
     } catch (e) { this.onError(e); }
   }
 
-  add(address: string, payload: InboxPayload, selfId = 0, delivery?: InboxItem['delivery']): void {
+  add(address: string, payload: InboxPayload, selfId = 0, delivery?: InboxItem['delivery'], batchFullSince?: number): void {
     if (!/^(?:(?:group|private):[1-9]\d*|qzone)$/.test(address)) return;
     if (payload.kind === 'message' && payload.event.message_id != null && this.items.some((i) => i.kind === 'message' &&
       i.selfId === selfId && i.address === address && i.event.message_id === payload.event.message_id)) return;
     const json = JSON.stringify(payload.event);
     const bytes = Buffer.byteLength(json);
     if (bytes > INBOX_LIMITS.entryBytes) this.dropped++;
-    else this.items.push({ ...payload, event: JSON.parse(json), address, selfId, bytes, id: this.nextId++, receivedAt: this.now(), ...(delivery ? { delivery } : {}) });
+    else this.items.push({ ...payload, event: JSON.parse(json), address, selfId, bytes, id: this.nextId++, receivedAt: this.now(), ...(batchFullSince !== undefined ? { batchFullSince } : {}), ...(delivery ? { delivery } : {}) });
     this.trim();
     this.changed();
   }

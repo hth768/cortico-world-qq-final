@@ -50,6 +50,25 @@ test('批量缓冲随未读箱持久化，重启后按原时间投递', async t 
   const second=fixture({},file);t.after(()=>second.receiver.stop());second.advance(30*60000+1);await second.receiver.flushReady();
   assert.equal(second.delivered.length,1);assert.equal(second.delivered[0].items[0].event.message_id,1);
 });
+test('满员后滚动淘汰并重启，仍从首次攒满时起算', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'qq-batch-restart-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, 'inbox.json');
+  const first = fixture({ batchMaxMessages: 2 }, file);
+  await first.send(1); await first.send(2);
+  first.advance(6 * 60000);
+  await first.send(3); await first.send(4);
+  first.receiver.stop();
+  const restored = fixture({ batchMaxMessages: 2 }, file);
+  t.after(() => restored.receiver.stop());
+  restored.advance(7 * 60000 - 1);
+  await restored.receiver.flushReady();
+  assert.equal(restored.delivered.length, 0);
+  restored.advance(1);
+  await restored.receiver.flushReady();
+  assert.deepEqual(restored.delivered[0].items.map((item: any) => item.event.message_id), [3, 4]);
+});
+
 test('临时接管固定窗口：follow 不续期，到期回未读，新唤醒重新计时', async t => {
   const f=fixture({receiveMode:'hybrid',followWindowMinutes:1});t.after(()=>f.receiver.stop());
   const until=()=> (f.receiver as any).takeovers.get(address);
