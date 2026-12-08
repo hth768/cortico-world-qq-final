@@ -878,6 +878,14 @@ test('混合模式关键词、引用自己与差集补齐；主动模式仍只�
   await f.deliver(message(7,{message:[{type:'text',data:{text:'鱼宝'}}]}));
   assert.equal(f.events.length,3);
 });
+test('热更新 triggerKeywords 为字符串时不逐字唤醒', async (t) => {
+  const f=fixture(t,'hybrid',{triggerKeywords:['小鲤鱼','@全体成员'],followWindowMinutes:1});
+  (f.config as any).triggerKeywords='小鲤鱼,@全体成员';
+  await f.deliver(message(1,{message:[{type:'text',data:{text:'那你给我充会员吧'}}]}));
+  assert.equal(f.events.length,0);assert.equal(f.world.inbox.summary().total,1);
+  await f.deliver(message(2,{message:[{type:'text',data:{text:'小鲤鱼看看'}}]}));
+  assert.equal(f.events.length,1);assert.equal(f.events[0].meta.wakeKeyword,'小鲤鱼');
+});
 
 test('群输入节流合并到一次事件，clear 会取消待投递；私聊实时', async (t) => {
   const f=fixture(t,'passive',{inputMinIntervalSec:0.08,inputMaxMessagesPerWindow:3});

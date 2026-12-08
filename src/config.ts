@@ -550,6 +550,21 @@ export const QQ_SECRETS = ['QQ_ACCESS_TOKEN', 'VOICE_API_KEY'];
 /** worlds.qq 配置段：业务参数 + 必需的 enabled 开关。 */
 export type QQConfigSection = QQWorldConfig & WorldSection;
 
+/**
+ * 关键词统一取值：正常配置已是数组，但热更新/旧配置可能把 triggerKeywords
+ * 直接写成字符串。这里按分隔符拆分，绝不能依赖对字符串做 ... 展开（会逐字变成单字唤醒词）。
+ */
+export function keywordList(cfg: Pick<QQWorldConfig, 'triggerKeywords' | 'wakeWords'>): string[] {
+  const raw = cfg.triggerKeywords as unknown;
+  const triggers = Array.isArray(raw) ? raw : String(raw ?? '').split(/[,，\r\n]+/);
+  const wake = typeof cfg.wakeWords === 'string' ? cfg.wakeWords.split(/[\s,，、;；]+/) : [];
+  return [...triggers, ...wake]
+    .filter((s): s is string => typeof s === 'string')
+    .map(s => s.trim())
+    .filter(Boolean)
+    .filter((s, i, all) => all.indexOf(s) === i);
+}
+
 export function qqDefaults(): QQConfigSection {
   return { ...QQ_DEFAULTS, enabled: false };
 }

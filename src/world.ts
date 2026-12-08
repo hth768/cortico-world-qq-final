@@ -17,7 +17,7 @@ import { type BlobInput, type EventEnvelope, type Logger, type PromptDocDecl, ty
 import { OneBotDriver } from './driver.ts';
 import { QZonePoster, type QZoneConfig, type QZoneEventEnvelope } from './qzone.ts';
 import { publicActions } from './qzone-public.ts';
-import { QQ_CONFIG_GROUP, QQ_VOICE_GROUP, QQ_ASR_GROUP, QQ_PATCH_KEYS, QQ_DEFAULTS, normalizeConfig, toIds, type QQConfigSection, type QQWorldConfig } from './config.ts';
+import { QQ_CONFIG_GROUP, QQ_VOICE_GROUP, QQ_ASR_GROUP, QQ_PATCH_KEYS, QQ_DEFAULTS, keywordList, normalizeConfig, toIds, type QQConfigSection, type QQWorldConfig } from './config.ts';
 import { decodeToWav, transcribeRecord, transcribeAudioBytes, synthesizeVoice, checkVoiceDeps, voiceReady, splitIntoSentences, type RuntimeVoiceCfg } from './voice.ts';
 import { delimiter, isAbsolute, join, dirname, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -1380,7 +1380,7 @@ export class QQWorld implements World {
       || !self || self !== this.identity?.selfId || !from || from === self
       || this.isListened('group', gid) || !toIds(this.config.mentionOnlyGroups).includes(gid)) return;
     const poke = ev.post_type === 'notice' && ev.notice_type === 'notify' && ev.sub_type === 'poke' && Number(ev.target_id) === self;
-    const keywords = [...this.config.triggerKeywords, ...this.config.wakeWords.split(/[\s,，、;；]+/).filter(Boolean)];
+    const keywords = keywordList(this.config);
     if (!poke && !(ev.post_type === 'message' && ev.message_type === 'group' && !shouldQueue('hybrid', ev, self, { keywords }))) return;
     const key = `${self}:${gid}:${from}:${ev.time}:${poke ? 'poke' : ev.message_id}`;
     if (this.mentionReminders.has(key)) return;
@@ -1523,7 +1523,7 @@ export class QQWorld implements World {
       : /\[CQ:reply,id=([^,\]]+)/.exec(String(ev.message ?? ''))?.[1];
     const known = reply != null ? this.knownMessages.get(String(reply)) : undefined;
     return shouldQueue(this.config.receiveMode, ev, this.identity?.selfId ?? ev.self_id, {
-      keywords: [...this.config.triggerKeywords, ...this.config.wakeWords.split(/[\s,，、;；]+/).filter(Boolean)],
+      keywords: keywordList(this.config),
       replyToSelf: this.config.replyWake && known?.self === true && known.conv === address,
     });
   }
@@ -1740,7 +1740,7 @@ export class QQWorld implements World {
         const selfId = this.identity?.selfId ?? 0;
         const atMe = segs.some(s => s.type === 'at' && Number(s.data.qq) === selfId);
         const raw = segs.filter(s => s.type === 'text').map(s => String(s.data.text ?? '')).join('');
-        const keyword = [...this.config.triggerKeywords, ...this.config.wakeWords.split(/[\s,，、;；]+/).filter(Boolean)]
+        const keyword = keywordList(this.config)
           .find(w => w.length > 0 && raw.toLocaleLowerCase().includes(w.toLocaleLowerCase()));
         if (atMe) wakeNote = '\n【本次由 @你 唤醒】';
         else if (keyword) wakeNote = `\n【本次由唤醒关键词「${keyword}」唤醒】`;
