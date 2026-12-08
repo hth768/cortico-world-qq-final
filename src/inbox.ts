@@ -9,8 +9,17 @@ export type InboxPayload = { kind: 'message'; event: OneBotMessage } | { kind: '
 export type InboxItem = InboxPayload & { id: number; address: string; receivedAt: number; batchFullSince?: number; selfId: number; bytes: number; delivery?: 'batch' | 'wake' | 'idle' | 'follow' };
 export const INBOX_LIMITS = { perConversation: 200, total: 2000, bytes: 16 * 1024 * 1024, entryBytes: 256 * 1024, ageMs: 7 * 86400_000 };
 
-/** 混合模式只让私聊、明确 @ 自己和戳自己实时到达；主动模式无逐条唤醒例外。 */
-export function shouldQueue(mode: ReceiveMode, ev: OneBotMessage, selfId: number, wake: { keywords?: string[]; replyToSelf?: boolean } = {}): boolean {
+/** 群戳缺少 sender_id 时，部分协议端把被戳的 bot 回显为发起人。 */
+export function pokeTarget(ev: OneBotMessage, selfId: number) {
+  const poker = Number(ev.sender_id) || Number(ev.user_id) || 0;
+  const rawTarget = Number(ev.target_id) || 0;
+  const selfPoke = poker > 0 && poker !== selfId && rawTarget === poker && (!ev.group_id || !!ev.sender_id);
+  const pokeeIsBot = !selfPoke && (rawTarget === 0 || rawTarget === selfId || rawTarget === poker);
+  return { poker, rawTarget, selfPoke, pokeeIsBot };
+}
+
+export function shouldQueue(mode: ReceiveMode, ev: OneBotMessage, selfId: number, wake: { keywords?: string[]; replyToSelf?: boolean; alwaysDirectPrivate?: boolean } = {}): boolean {
+  if (wake.alwaysDirectPrivate && (ev.message_type === 'private' || (ev.post_type === 'notice' && !ev.group_id))) return false;
   if (mode === 'passive') return false;
   if (mode === 'active') return true;
   if (ev.post_type === 'message') {
@@ -25,8 +34,7 @@ export function shouldQueue(mode: ReceiveMode, ev: OneBotMessage, selfId: number
     return !(at || keyword || wake.replyToSelf);
   }
   if (ev.notice_type === 'notify' && ev.sub_type === 'poke') {
-    const target = Number(ev.target_id) || 0;
-    return !(target === 0 || target === selfId || (target === Number(ev.user_id) && (!!ev.group_id || !ev.sender_id)));
+    return !pokeTarget(ev, selfId).pokeeIsBot;
   }
   return true;
 }

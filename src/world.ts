@@ -24,7 +24,7 @@ import { fileURLToPath } from 'node:url';
 import { resolveLibraryImage, buildOutgoing, countChars, planReply, sendIntervalForChars, eventClock, eventTs, renderIncoming, renderSegmentsPlain, splitReplyIntoMessages } from './normalize.ts';
 import { forwardSource as inferForwardSource } from './forward-source.ts';
 import { externalDataBlock } from './external-data.ts';
-import { QQInbox, shouldQueue, type InboxItem } from './inbox.ts';
+import { QQInbox, pokeTarget, shouldQueue, type InboxItem } from './inbox.ts';
 import { GapRecovery } from './gap-recovery.ts';
 
 const ENV_PROMPT_FILE = fileURLToPath(new URL('../ENV_PROMPT.md', import.meta.url));
@@ -1413,11 +1413,9 @@ export class QQWorld implements World {
         const id = Number(ev.group_id || ev.user_id);
         if (!this.isListened(kind, id)) return;
         const address = `${kind}:${id}`;
-        // 私聊全部直投：不受 batch/active 分流影响。
-        if (kind === 'private') { await this.handleNotice(ev); return; }
         const selfId = Number(this.identity?.selfId ?? ev.self_id) || 0;
         const isPoke = ev.notice_type === 'notify' && ev.sub_type === 'poke';
-        const pokeBot = isPoke && Number(ev.target_id) === selfId;
+        const pokeBot = kind === 'group' && isPoke && pokeTarget(ev, selfId).pokeeIsBot;
         // 群聊戳 bot 视为唤醒：完全走 @ 的 wake 分组/防抖/清 batch/接管。
         if (pokeBot && this.config.groupPokeWake && await this.groupReceiver.wakeNotice(address, ev)) return;
         // 群成员加入/退出直投开关。
@@ -1425,7 +1423,7 @@ export class QQWorld implements World {
           await this.handleNotice(ev);
           return;
         }
-        if (shouldQueue(this.config.receiveMode, ev, this.identity?.selfId ?? ev.self_id)) {
+        if (shouldQueue(this.config.receiveMode, ev, selfId, { alwaysDirectPrivate: this.config.alwaysDirectPrivate })) {
           if (['group_upload', 'private_file', 'group_recall', 'friend_recall', 'group_increase', 'group_decrease'].includes(ev.notice_type ?? '') ||
             ev.notice_type === 'notify' && ['poke', 'emoji'].includes(ev.sub_type ?? '')) {
             this.inbox.add(`${kind}:${id}`, { kind: 'notice', event: ev }, Number(ev.self_id) || 0);
@@ -1502,8 +1500,6 @@ export class QQWorld implements World {
         history.push({ id: ev.message_id, selfId: ev.self_id, text: `${eventTs(this.config.timezone, new Date((ev.time ?? Date.now() / 1000) * 1000))} ${sender.name}(QQ:${sender.userId})：${body.slice(0, 2000)}${body.length > 2000 ? '[后续正文已省略]' : ''}` });
         this.groupHistory.set(conv.address, history.slice(-200));
       }
-      // 私聊全部直投：active 也不进未读箱。
-      if (kind === 'private') { await this.handleMessage(ev, conv, sender); return; }
       if (kind === 'group' && await this.groupReceiver.accept(ev, conv.address, !this.queueMessage(ev, conv.address))) return;
       if (this.queueMessage(ev, conv.address)) {
         this.inbox.add(conv.address, { kind: 'message', event: ev }, Number(ev.self_id) || 0);
@@ -1538,6 +1534,7 @@ export class QQWorld implements World {
       : /\[CQ:reply,id=([^,\]]+)/.exec(String(ev.message ?? ''))?.[1];
     const known = reply != null ? this.knownMessages.get(String(reply)) : undefined;
     return shouldQueue(this.config.receiveMode, ev, this.identity?.selfId ?? ev.self_id, {
+      alwaysDirectPrivate: this.config.alwaysDirectPrivate,
       keywords: keywordList(this.config),
       replyToSelf: this.config.replyWake && known?.self === true && known.conv === address,
     });
@@ -2168,16 +2165,7 @@ export class QQWorld implements World {
       const sub = ev.sub_type;
       const conv = this.ensureConv(ev.group_id ? 'group' : 'private', ev.group_id ?? ev.user_id ?? 0);
       if (sub === 'poke') {
-        const poker = (!ev.group_id && Number(ev.sender_id)) || Number(ev.user_id) || 0;
-        const rawTarget = Number(ev.target_id) || 0;
-        const selfId = Number(ev.self_id) || this.identity?.selfId || 0;
-        // 自己戳自己：群聊 private 都统一显示“戳了自己”，不再出现 X 戳了 X。
-        // 群聊缺少 sender_id 时，target==poker 仍可能是 NapCat 把“戳 bot”回显成发起者，保持原判断。
-        const selfPoke = rawTarget === poker && poker !== selfId && (!ev.group_id || !!ev.sender_id);
-        // NapCat 在「戳的是 bot 自己」时，target_id 会误回显成 poker（与 user_id 相同），
-        // 导致把"别人戳了 bot"误报成"别人戳了自己"。以 bot 自身 QQ 校正：被戳方若缺失、
-        // 等于 poker（误回显）或等于 bot 自身，一律记为「被戳的是 bot 自己」。
-        const pokeeIsBot = !selfPoke && (rawTarget === 0 || rawTarget === selfId || (rawTarget === poker && (!!ev.group_id || !ev.sender_id)));
+        const { poker, rawTarget, selfPoke, pokeeIsBot } = pokeTarget(ev, Number(ev.self_id) || this.identity?.selfId || 0);
         const text = selfPoke
           ? `${conv.label}：${poker} 戳了自己一下（被戳者=发起者本人）`
           : pokeeIsBot
@@ -4824,7 +4812,7 @@ export class QQWorld implements World {
       'qq.activePrivates': privLines,
       'qq.unread': this.unreadSummary(),
       'qq.receiveMode': this.config.receiveMode === 'active'
-        ? '主动查收：QQ 日常内容只进未读箱，不自动唤醒。用 qq_inbox 的 peek 看积压，read 选会话及条数，读得越多越占上下文。是否查看和回复由你决定；不要反复查空箱。可用 plan_check 预约一次计数提醒，默认无定时查收。'
+        ? `主动查收：普通消息进未读箱。${this.config.alwaysDirectPrivate ? '监听的私聊消息和通知直接投递。' : ''}用 qq_inbox 的 peek 看积压，read 选会话及条数，读得越多越占上下文。是否查看和回复由你决定；不要反复查空箱。可用 plan_check 预约一次计数提醒，默认无定时查收。`
         : this.config.receiveMode === 'batch'
           ? `批量模式：普通群消息进入每群最多 ${this.config.batchMaxMessages} 条的未读上限，满后固定等待 ${this.config.batchFullDelayMinutes} 分钟推送，未满则静默 ${this.config.batchSilenceMinutes} 分钟后推送。@、关键词、启用的引用唤醒及临时接管消息可提前到达；唤醒时会一次推完全部积压（含 notice）。根据内容决定是否接话，不必逐条回复。`
           : this.config.receiveMode === 'hybrid'

@@ -3,7 +3,7 @@ import { QQInbox, type InboxItem } from './inbox.ts';
 import type { OneBotMessage } from './types.ts';
 
 export type GroupDeliveryKind = 'batch' | 'wake' | 'idle' | 'follow';
-export type GroupInboxItem = InboxItem & { delivery: GroupDeliveryKind };
+export type GroupInboxItem = Extract<InboxItem, { kind: 'message' | 'notice' }> & { delivery: GroupDeliveryKind };
 
 interface ReceiverHooks {
     config: () => QQWorldConfig;

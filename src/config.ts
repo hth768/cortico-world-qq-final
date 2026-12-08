@@ -91,6 +91,8 @@ export interface QQWorldConfig {
   wakeDebounceMaxMessages: number;
   triggerKeywords: string[];
   replyWake: boolean;
+  /** 私聊消息和通知始终直接投递；默认遵守所选接收模式。 */
+  alwaysDirectPrivate: boolean;
   /** 群聊里戳 bot 自己时，按 @ 唤醒逻辑处理（防抖、清 batch、固定接管）。默认关闭。 */
   groupPokeWake: boolean;
   /** 群成员加入/退出直接投递；关闭时仍进未读箱。默认关闭。 */
@@ -369,6 +371,7 @@ export const QQ_DEFAULTS: QQWorldConfig = {
   receiveMode: 'hybrid',
   triggerKeywords: [],
   replyWake: false,
+  alwaysDirectPrivate: false,
   groupPokeWake: false,
   directMemberEvents: false,
   historyBackfillLimit: 0,
@@ -650,6 +653,7 @@ export const QQ_CONFIG_GROUP: ConfigGroup = {
       },
       'worlds.qqbot.triggerKeywords': { type: 'string', title: '混合模式唤醒关键词', 'x-hot': true, description: '用逗号或换行分隔，大小写不敏感，只匹配消息正文。留空关闭关键词唤醒。' },
       'worlds.qqbot.replyWake': { type: 'boolean', title: '引用自己时唤醒', 'x-hot': true, description: '混合模式下引用本扩展已记录的自发消息时实时投递。' },
+      'worlds.qqbot.alwaysDirectPrivate': { type: 'boolean', title: '私聊始终直投', 'x-hot': true, description: '开启后，监听名单内的私聊消息、私聊通知及实时窗口内补收的私聊直接投递。默认按接收模式分流；过旧的补收仍只进未读箱。' },
       'worlds.qqbot.groupPokeWake': { type: 'boolean', title: '群聊戳 bot 视为唤醒', 'x-hot': true, description: '开启后，群里戳 bot 自己按 @ 唤醒逻辑处理：按发送者防抖、一次推完当前 batch 积压与 notice、取消满计时，并按 followWindowMinutes 进入固定接管。默认关闭。' },
       'worlds.qqbot.directMemberEvents': { type: 'boolean', title: '群成员加入/退出直投', 'x-hot': true, description: '开启后，群成员加入/退出直接投递为 qq.member 事件；关闭时仍进入未读箱（active 模式同样适用本开关）。默认关闭。' },
       'worlds.qqbot.historyBackfillLimit': { type: 'integer', title: '群聊唤醒附带新近消息', minimum: 0, maximum: 50, 'x-hot': true, description: '每次唤醒附带上次投递以来最多多少条群聊正文，0默认关闭，建议20；超出部分明确提示省略条数。' },
@@ -768,6 +772,7 @@ export const QQ_PATCH_KEYS: string[] = [
   'receiveMode',
   'triggerKeywords',
   'replyWake',
+  'alwaysDirectPrivate',
   'groupPokeWake',
   'directMemberEvents',
   'historyBackfillLimit',
@@ -921,6 +926,7 @@ export function normalizeConfig(raw: QQConfigSection): QQWorldConfig {
   c.triggerKeywords = (Array.isArray(c.triggerKeywords) ? c.triggerKeywords : String(c.triggerKeywords ?? '').split(/[,，\r\n]+/))
     .filter((s): s is string => typeof s === 'string').map(s => s.trim()).filter(Boolean).slice(0, 50);
   if (typeof c.replyWake !== 'boolean') c.replyWake = QQ_DEFAULTS.replyWake;
+  c.alwaysDirectPrivate = c.alwaysDirectPrivate === true;
   if (typeof c.groupPokeWake !== 'boolean') c.groupPokeWake = QQ_DEFAULTS.groupPokeWake;
   if (typeof c.directMemberEvents !== 'boolean') c.directMemberEvents = QQ_DEFAULTS.directMemberEvents;
   c.historyBackfillLimit = typeof c.historyBackfillLimit === 'number' && Number.isFinite(c.historyBackfillLimit)
