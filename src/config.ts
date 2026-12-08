@@ -91,6 +91,12 @@ export interface QQWorldConfig {
   wakeDebounceMaxMessages: number;
   triggerKeywords: string[];
   replyWake: boolean;
+  /** 私聊消息和通知始终直接投递；默认遵守所选接收模式。 */
+  alwaysDirectPrivate: boolean;
+  /** 群聊里戳 bot 自己时，按 @ 唤醒逻辑处理（防抖、清 batch、固定接管）。默认关闭。 */
+  groupPokeWake: boolean;
+  /** 群成员加入/退出直接投递；关闭时仍进未读箱。默认关闭。 */
+  directMemberEvents: boolean;
   historyBackfillLimit: number;
   inputMinIntervalSec: number;
   inputMaxMessagesPerWindow: number;
@@ -365,6 +371,9 @@ export const QQ_DEFAULTS: QQWorldConfig = {
   receiveMode: 'hybrid',
   triggerKeywords: [],
   replyWake: false,
+  alwaysDirectPrivate: false,
+  groupPokeWake: false,
+  directMemberEvents: false,
   historyBackfillLimit: 0,
   inputMinIntervalSec: 0,
   inputMaxMessagesPerWindow: 20,
@@ -550,6 +559,21 @@ export const QQ_SECRETS = ['QQ_ACCESS_TOKEN', 'VOICE_API_KEY'];
 /** worlds.qq 配置段：业务参数 + 必需的 enabled 开关。 */
 export type QQConfigSection = QQWorldConfig & WorldSection;
 
+/**
+ * 关键词统一取值：正常配置已是数组，但热更新/旧配置可能把 triggerKeywords
+ * 直接写成字符串。这里按分隔符拆分，绝不能依赖对字符串做 ... 展开（会逐字变成单字唤醒词）。
+ */
+export function keywordList(cfg: Pick<QQWorldConfig, 'triggerKeywords' | 'wakeWords'>): string[] {
+  const raw = cfg.triggerKeywords as unknown;
+  const triggers = Array.isArray(raw) ? raw : String(raw ?? '').split(/[,，\r\n]+/);
+  const wake = typeof cfg.wakeWords === 'string' ? cfg.wakeWords.split(/[\s,，、;；]+/) : [];
+  return [...triggers, ...wake]
+    .filter((s): s is string => typeof s === 'string')
+    .map(s => s.trim())
+    .filter(Boolean)
+    .filter((s, i, all) => all.indexOf(s) === i);
+}
+
 export function qqDefaults(): QQConfigSection {
   return { ...QQ_DEFAULTS, enabled: false };
 }
@@ -629,6 +653,9 @@ export const QQ_CONFIG_GROUP: ConfigGroup = {
       },
       'worlds.qqbot.triggerKeywords': { type: 'string', title: '混合模式唤醒关键词', 'x-hot': true, description: '用逗号或换行分隔，大小写不敏感，只匹配消息正文。留空关闭关键词唤醒。' },
       'worlds.qqbot.replyWake': { type: 'boolean', title: '引用自己时唤醒', 'x-hot': true, description: '混合模式下引用本扩展已记录的自发消息时实时投递。' },
+      'worlds.qqbot.alwaysDirectPrivate': { type: 'boolean', title: '私聊始终直投', 'x-hot': true, description: '开启后，监听名单内的私聊消息、私聊通知及实时窗口内补收的私聊直接投递。默认按接收模式分流；过旧的补收仍只进未读箱。' },
+      'worlds.qqbot.groupPokeWake': { type: 'boolean', title: '群聊戳 bot 视为唤醒', 'x-hot': true, description: '开启后，群里戳 bot 自己按 @ 唤醒逻辑处理：按发送者防抖、一次推完当前 batch 积压与 notice、取消满计时，并按 followWindowMinutes 进入固定接管。默认关闭。' },
+      'worlds.qqbot.directMemberEvents': { type: 'boolean', title: '群成员加入/退出直投', 'x-hot': true, description: '开启后，群成员加入/退出直接投递为 qq.member 事件；关闭时仍进入未读箱（active 模式同样适用本开关）。默认关闭。' },
       'worlds.qqbot.historyBackfillLimit': { type: 'integer', title: '群聊唤醒附带新近消息', minimum: 0, maximum: 50, 'x-hot': true, description: '每次唤醒附带上次投递以来最多多少条群聊正文，0默认关闭，建议20；超出部分明确提示省略条数。' },
       'worlds.qqbot.inputMinIntervalSec': { type: 'integer', title: '群聊输入最小间隔(秒)', minimum: 0, maximum: 3600, 'x-hot': true, description: '0关闭；间隔内的召唤先存未读箱，到期合并新近文字并投递最后一条召唤。私聊保持实时。' },
       'worlds.qqbot.inputMaxMessagesPerWindow': { type: 'integer', title: '输入窗口最多附带条数', minimum: 1, maximum: 50, 'x-hot': true, description: '开启输入节流时，单次投递最多含多少条消息（含最后一条触发消息）；更早内容保留在未读箱。' },
@@ -745,6 +772,9 @@ export const QQ_PATCH_KEYS: string[] = [
   'receiveMode',
   'triggerKeywords',
   'replyWake',
+  'alwaysDirectPrivate',
+  'groupPokeWake',
+  'directMemberEvents',
   'historyBackfillLimit',
   'inputMinIntervalSec',
   'inputMaxMessagesPerWindow',
@@ -896,6 +926,9 @@ export function normalizeConfig(raw: QQConfigSection): QQWorldConfig {
   c.triggerKeywords = (Array.isArray(c.triggerKeywords) ? c.triggerKeywords : String(c.triggerKeywords ?? '').split(/[,，\r\n]+/))
     .filter((s): s is string => typeof s === 'string').map(s => s.trim()).filter(Boolean).slice(0, 50);
   if (typeof c.replyWake !== 'boolean') c.replyWake = QQ_DEFAULTS.replyWake;
+  c.alwaysDirectPrivate = c.alwaysDirectPrivate === true;
+  if (typeof c.groupPokeWake !== 'boolean') c.groupPokeWake = QQ_DEFAULTS.groupPokeWake;
+  if (typeof c.directMemberEvents !== 'boolean') c.directMemberEvents = QQ_DEFAULTS.directMemberEvents;
   c.historyBackfillLimit = typeof c.historyBackfillLimit === 'number' && Number.isFinite(c.historyBackfillLimit)
     ? Math.max(0, Math.min(50, Math.floor(c.historyBackfillLimit))) : QQ_DEFAULTS.historyBackfillLimit;
   c.inputMinIntervalSec = typeof c.inputMinIntervalSec === 'number' && Number.isFinite(c.inputMinIntervalSec)

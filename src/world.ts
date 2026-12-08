@@ -17,14 +17,14 @@ import { type BlobInput, type EventEnvelope, type Logger, type PromptDocDecl, ty
 import { OneBotDriver } from './driver.ts';
 import { QZonePoster, type QZoneConfig, type QZoneEventEnvelope } from './qzone.ts';
 import { publicActions } from './qzone-public.ts';
-import { QQ_CONFIG_GROUP, QQ_VOICE_GROUP, QQ_ASR_GROUP, QQ_PATCH_KEYS, QQ_DEFAULTS, normalizeConfig, toIds, type QQConfigSection, type QQWorldConfig } from './config.ts';
+import { QQ_CONFIG_GROUP, QQ_VOICE_GROUP, QQ_ASR_GROUP, QQ_PATCH_KEYS, QQ_DEFAULTS, keywordList, normalizeConfig, toIds, type QQConfigSection, type QQWorldConfig } from './config.ts';
 import { decodeToWav, transcribeRecord, transcribeAudioBytes, synthesizeVoice, checkVoiceDeps, voiceReady, splitIntoSentences, type RuntimeVoiceCfg } from './voice.ts';
 import { delimiter, isAbsolute, join, dirname, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveLibraryImage, buildOutgoing, countChars, planReply, sendIntervalForChars, eventClock, eventTs, renderIncoming, renderSegmentsPlain, splitReplyIntoMessages } from './normalize.ts';
 import { forwardSource as inferForwardSource } from './forward-source.ts';
 import { externalDataBlock } from './external-data.ts';
-import { QQInbox, shouldQueue, type InboxItem } from './inbox.ts';
+import { QQInbox, pokeTarget, shouldQueue, type InboxItem } from './inbox.ts';
 import { GapRecovery } from './gap-recovery.ts';
 
 const ENV_PROMPT_FILE = fileURLToPath(new URL('../ENV_PROMPT.md', import.meta.url));
@@ -1380,7 +1380,7 @@ export class QQWorld implements World {
       || !self || self !== this.identity?.selfId || !from || from === self
       || this.isListened('group', gid) || !toIds(this.config.mentionOnlyGroups).includes(gid)) return;
     const poke = ev.post_type === 'notice' && ev.notice_type === 'notify' && ev.sub_type === 'poke' && Number(ev.target_id) === self;
-    const keywords = [...this.config.triggerKeywords, ...this.config.wakeWords.split(/[\s,，、;；]+/).filter(Boolean)];
+    const keywords = keywordList(this.config);
     if (!poke && !(ev.post_type === 'message' && ev.message_type === 'group' && !shouldQueue('hybrid', ev, self, { keywords }))) return;
     const key = `${self}:${gid}:${from}:${ev.time}:${poke ? 'poke' : ev.message_id}`;
     if (this.mentionReminders.has(key)) return;
@@ -1412,7 +1412,18 @@ export class QQWorld implements World {
         const kind = ev.group_id ? 'group' : 'private';
         const id = Number(ev.group_id || ev.user_id);
         if (!this.isListened(kind, id)) return;
-        if (shouldQueue(this.config.receiveMode, ev, this.identity?.selfId ?? ev.self_id)) {
+        const address = `${kind}:${id}`;
+        const selfId = Number(this.identity?.selfId ?? ev.self_id) || 0;
+        const isPoke = ev.notice_type === 'notify' && ev.sub_type === 'poke';
+        const pokeBot = kind === 'group' && isPoke && pokeTarget(ev, selfId).pokeeIsBot;
+        // 群聊戳 bot 视为唤醒：完全走 @ 的 wake 分组/防抖/清 batch/接管。
+        if (pokeBot && this.config.groupPokeWake && await this.groupReceiver.wakeNotice(address, ev)) return;
+        // 群成员加入/退出直投开关。
+        if (this.config.directMemberEvents && (ev.notice_type === 'group_increase' || ev.notice_type === 'group_decrease')) {
+          await this.handleNotice(ev);
+          return;
+        }
+        if (shouldQueue(this.config.receiveMode, ev, selfId, { alwaysDirectPrivate: this.config.alwaysDirectPrivate })) {
           if (['group_upload', 'private_file', 'group_recall', 'friend_recall', 'group_increase', 'group_decrease'].includes(ev.notice_type ?? '') ||
             ev.notice_type === 'notify' && ['poke', 'emoji'].includes(ev.sub_type ?? '')) {
             this.inbox.add(`${kind}:${id}`, { kind: 'notice', event: ev }, Number(ev.self_id) || 0);
@@ -1523,7 +1534,8 @@ export class QQWorld implements World {
       : /\[CQ:reply,id=([^,\]]+)/.exec(String(ev.message ?? ''))?.[1];
     const known = reply != null ? this.knownMessages.get(String(reply)) : undefined;
     return shouldQueue(this.config.receiveMode, ev, this.identity?.selfId ?? ev.self_id, {
-      keywords: [...this.config.triggerKeywords, ...this.config.wakeWords.split(/[\s,，、;；]+/).filter(Boolean)],
+      alwaysDirectPrivate: this.config.alwaysDirectPrivate,
+      keywords: keywordList(this.config),
       replyToSelf: this.config.replyWake && known?.self === true && known.conv === address,
     });
   }
@@ -1730,7 +1742,7 @@ export class QQWorld implements World {
     const blobs = events.flatMap(e => e.blobs ?? []);
     const messageItems = items.filter(i => i.kind === 'message');
     const noticeCount = items.length - messageItems.length;
-    let wakeNote = '', wakeReason: 'at' | 'keyword' | 'wake' | undefined, wakeKeyword: string | undefined;
+    let wakeNote = '', wakeReason: 'at' | 'keyword' | 'poke' | 'wake' | undefined, wakeKeyword: string | undefined;
     if (kind === 'wake') {
       const wakeItem = messageItems.find(i => i.delivery === 'wake');
       if (wakeItem && wakeItem.kind === 'message') {
@@ -1740,13 +1752,16 @@ export class QQWorld implements World {
         const selfId = this.identity?.selfId ?? 0;
         const atMe = segs.some(s => s.type === 'at' && Number(s.data.qq) === selfId);
         const raw = segs.filter(s => s.type === 'text').map(s => String(s.data.text ?? '')).join('');
-        const keyword = [...this.config.triggerKeywords, ...this.config.wakeWords.split(/[\s,，、;；]+/).filter(Boolean)]
+        const keyword = keywordList(this.config)
           .find(w => w.length > 0 && raw.toLocaleLowerCase().includes(w.toLocaleLowerCase()));
         if (atMe) wakeNote = '\n【本次由 @你 唤醒】';
         else if (keyword) wakeNote = `\n【本次由唤醒关键词「${keyword}」唤醒】`;
         else wakeNote = '\n【本次由唤醒触发】';
         wakeReason = atMe ? 'at' : keyword ? 'keyword' : 'wake';
         wakeKeyword = keyword;
+      } else if (items.some(i => i.kind === 'notice' && i.delivery === 'wake')) {
+        wakeNote = '\n【本次由戳一戳唤醒】';
+        wakeReason = 'poke';
       }
     }
     const dropped = info?.dropped ?? 0;
@@ -2150,14 +2165,10 @@ export class QQWorld implements World {
       const sub = ev.sub_type;
       const conv = this.ensureConv(ev.group_id ? 'group' : 'private', ev.group_id ?? ev.user_id ?? 0);
       if (sub === 'poke') {
-        const poker = (!ev.group_id && Number(ev.sender_id)) || Number(ev.user_id) || 0;
-        const rawTarget = Number(ev.target_id) || 0;
-        const selfId = Number(ev.self_id) || this.identity?.selfId || 0;
-        // NapCat 在「戳的是 bot 自己」时，target_id 会误回显成 poker（与 user_id 相同），
-        // 导致把"别人戳了 bot"误报成"别人戳了自己"。以 bot 自身 QQ 校正：被戳方若缺失、
-        // 等于 poker（误回显）或等于 bot 自身，一律记为「被戳的是 bot 自己」。
-        const pokeeIsBot = rawTarget === 0 || rawTarget === selfId || (rawTarget === poker && (!!ev.group_id || !ev.sender_id));
-        const text = pokeeIsBot
+        const { poker, rawTarget, selfPoke, pokeeIsBot } = pokeTarget(ev, Number(ev.self_id) || this.identity?.selfId || 0);
+        const text = selfPoke
+          ? `${conv.label}：${poker} 戳了自己一下（被戳者=发起者本人）`
+          : pokeeIsBot
           ? `${conv.label}：${poker} 戳了你一下`
           : `${conv.label}：${poker} 戳了 ${rawTarget}`;
         await host.pushEvent({
@@ -2166,6 +2177,7 @@ export class QQWorld implements World {
           source: SOURCE,
           text,
           senderKey: conv.address,
+          meta: { conv: conv.address, pokeFrom: poker, pokeTarget: rawTarget, pokeSelf: selfPoke },
         });
       } else if (sub === 'emoji') {
         await host.pushEvent({
@@ -4800,7 +4812,7 @@ export class QQWorld implements World {
       'qq.activePrivates': privLines,
       'qq.unread': this.unreadSummary(),
       'qq.receiveMode': this.config.receiveMode === 'active'
-        ? '主动查收：QQ 日常内容只进未读箱，不自动唤醒。用 qq_inbox 的 peek 看积压，read 选会话及条数，读得越多越占上下文。是否查看和回复由你决定；不要反复查空箱。可用 plan_check 预约一次计数提醒，默认无定时查收。'
+        ? `主动查收：普通消息进未读箱。${this.config.alwaysDirectPrivate ? '监听的私聊消息和通知直接投递。' : ''}用 qq_inbox 的 peek 看积压，read 选会话及条数，读得越多越占上下文。是否查看和回复由你决定；不要反复查空箱。可用 plan_check 预约一次计数提醒，默认无定时查收。`
         : this.config.receiveMode === 'batch'
           ? `批量模式：普通群消息进入每群最多 ${this.config.batchMaxMessages} 条的未读上限，满后固定等待 ${this.config.batchFullDelayMinutes} 分钟推送，未满则静默 ${this.config.batchSilenceMinutes} 分钟后推送。@、关键词、启用的引用唤醒及临时接管消息可提前到达；唤醒时会一次推完全部积压（含 notice）。根据内容决定是否接话，不必逐条回复。`
           : this.config.receiveMode === 'hybrid'

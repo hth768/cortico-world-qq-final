@@ -3,7 +3,7 @@ import { QQInbox, type InboxItem } from './inbox.ts';
 import type { OneBotMessage } from './types.ts';
 
 export type GroupDeliveryKind = 'batch' | 'wake' | 'idle' | 'follow';
-export type GroupInboxItem = InboxItem & { kind: 'message'; delivery: GroupDeliveryKind };
+export type GroupInboxItem = Extract<InboxItem, { kind: 'message' | 'notice' }> & { delivery: GroupDeliveryKind };
 
 interface ReceiverHooks {
     config: () => QQWorldConfig;
@@ -29,8 +29,9 @@ export class GroupReceiver {
   private now() { return this.hooks.now?.() ?? Date.now(); }
   private enabled() { return ['batch', 'hybrid'].includes(this.hooks.config().receiveMode); }
   private items(address: string): GroupInboxItem[] {
-    return this.inbox.pending(address).filter((i): i is GroupInboxItem =>
-      i.kind === 'message' && !!i.delivery && this.hooks.allowed(i.address, i.selfId));
+    return this.inbox.all(address).filter((i): i is GroupInboxItem =>
+      ((i.kind === 'message' && !!i.delivery) || (i.kind === 'notice' && i.delivery === 'wake')) &&
+      this.hooks.allowed(i.address, i.selfId));
   }
   async accept(event: OneBotMessage, address: string, wake: boolean): Promise<boolean> {
     const c = this.hooks.config();
@@ -54,6 +55,16 @@ export class GroupReceiver {
     this.inbox.add(address, { kind: 'message', event }, Number(event.self_id) || 0, kind, batchFullSince);
     this.enforceBatchCap(address);
     if (kind) await this.flushReady(address);
+    this.schedule();
+    return true;
+  }
+  /** 群聊戳 bot：把 poke notice 作为 wake 项入箱，完全复用 @ 的分组/防抖/清 batch/接管逻辑。 */
+  async wakeNotice(address: string, event: OneBotMessage): Promise<boolean> {
+    const c = this.hooks.config();
+    if (!this.enabled() || this.closed) return false;
+    if (c.receiveMode !== 'batch' && c.followWindowMinutes === 0 && c.wakeDebounceSeconds === 0) return false;
+    this.inbox.add(address, { kind: 'notice', event }, Number(event.self_id) || 0, 'wake');
+    await this.flushReady(address);
     this.schedule();
     return true;
   }

@@ -1,6 +1,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizeConfig, QQ_DEFAULTS, toIds } from '../src/config.ts';
+import { normalizeConfig, keywordList, QQ_DEFAULTS, toIds } from '../src/config.ts';
+
+test('关键词热更新为字符串时按分隔符拆词，不得逐字展开', () => {
+  const cfg = { triggerKeywords: '小鲤鱼,@全体成员', wakeWords: '' } as any;
+  const words = keywordList(cfg);
+  assert.deepEqual(words, ['小鲤鱼', '@全体成员']);
+  assert.ok(!words.includes('员'));
+  assert.ok(!words.includes('成'));
+  assert.deepEqual(keywordList({ triggerKeywords: ['小鲤鱼', '@全体成员'], wakeWords: '' } as any), ['小鲤鱼', '@全体成员']);
+  assert.deepEqual(keywordList({ triggerKeywords: '', wakeWords: '悠悠，慕容悠' } as any), ['悠悠', '慕容悠']);
+});
 
 // 回归：`Number("")` 是 0 且 `isFinite(0)` 为真，早期实现会把「留空=不监听」
 // 解析成「监听 0 号」，面板清空后读回来永远显示 0，表现为「保存不了」。
