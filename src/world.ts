@@ -1412,6 +1412,19 @@ export class QQWorld implements World {
         const kind = ev.group_id ? 'group' : 'private';
         const id = Number(ev.group_id || ev.user_id);
         if (!this.isListened(kind, id)) return;
+        const address = `${kind}:${id}`;
+        // 私聊全部直投：不受 batch/active 分流影响。
+        if (kind === 'private') { await this.handleNotice(ev); return; }
+        const selfId = Number(this.identity?.selfId ?? ev.self_id) || 0;
+        const isPoke = ev.notice_type === 'notify' && ev.sub_type === 'poke';
+        const pokeBot = isPoke && Number(ev.target_id) === selfId;
+        // 群聊戳 bot 视为唤醒：完全走 @ 的 wake 分组/防抖/清 batch/接管。
+        if (pokeBot && this.config.groupPokeWake && await this.groupReceiver.wakeNotice(address, ev)) return;
+        // 群成员加入/退出直投开关。
+        if (this.config.directMemberEvents && (ev.notice_type === 'group_increase' || ev.notice_type === 'group_decrease')) {
+          await this.handleNotice(ev);
+          return;
+        }
         if (shouldQueue(this.config.receiveMode, ev, this.identity?.selfId ?? ev.self_id)) {
           if (['group_upload', 'private_file', 'group_recall', 'friend_recall', 'group_increase', 'group_decrease'].includes(ev.notice_type ?? '') ||
             ev.notice_type === 'notify' && ['poke', 'emoji'].includes(ev.sub_type ?? '')) {
@@ -1489,6 +1502,8 @@ export class QQWorld implements World {
         history.push({ id: ev.message_id, selfId: ev.self_id, text: `${eventTs(this.config.timezone, new Date((ev.time ?? Date.now() / 1000) * 1000))} ${sender.name}(QQ:${sender.userId})：${body.slice(0, 2000)}${body.length > 2000 ? '[后续正文已省略]' : ''}` });
         this.groupHistory.set(conv.address, history.slice(-200));
       }
+      // 私聊全部直投：active 也不进未读箱。
+      if (kind === 'private') { await this.handleMessage(ev, conv, sender); return; }
       if (kind === 'group' && await this.groupReceiver.accept(ev, conv.address, !this.queueMessage(ev, conv.address))) return;
       if (this.queueMessage(ev, conv.address)) {
         this.inbox.add(conv.address, { kind: 'message', event: ev }, Number(ev.self_id) || 0);
@@ -1730,7 +1745,7 @@ export class QQWorld implements World {
     const blobs = events.flatMap(e => e.blobs ?? []);
     const messageItems = items.filter(i => i.kind === 'message');
     const noticeCount = items.length - messageItems.length;
-    let wakeNote = '', wakeReason: 'at' | 'keyword' | 'wake' | undefined, wakeKeyword: string | undefined;
+    let wakeNote = '', wakeReason: 'at' | 'keyword' | 'poke' | 'wake' | undefined, wakeKeyword: string | undefined;
     if (kind === 'wake') {
       const wakeItem = messageItems.find(i => i.delivery === 'wake');
       if (wakeItem && wakeItem.kind === 'message') {
@@ -1747,6 +1762,9 @@ export class QQWorld implements World {
         else wakeNote = '\n【本次由唤醒触发】';
         wakeReason = atMe ? 'at' : keyword ? 'keyword' : 'wake';
         wakeKeyword = keyword;
+      } else if (items.some(i => i.kind === 'notice' && i.delivery === 'wake')) {
+        wakeNote = '\n【本次由戳一戳唤醒】';
+        wakeReason = 'poke';
       }
     }
     const dropped = info?.dropped ?? 0;
@@ -2153,11 +2171,16 @@ export class QQWorld implements World {
         const poker = (!ev.group_id && Number(ev.sender_id)) || Number(ev.user_id) || 0;
         const rawTarget = Number(ev.target_id) || 0;
         const selfId = Number(ev.self_id) || this.identity?.selfId || 0;
+        // 自己戳自己：群聊 private 都统一显示“戳了自己”，不再出现 X 戳了 X。
+        // 群聊缺少 sender_id 时，target==poker 仍可能是 NapCat 把“戳 bot”回显成发起者，保持原判断。
+        const selfPoke = rawTarget === poker && poker !== selfId && (!ev.group_id || !!ev.sender_id);
         // NapCat 在「戳的是 bot 自己」时，target_id 会误回显成 poker（与 user_id 相同），
         // 导致把"别人戳了 bot"误报成"别人戳了自己"。以 bot 自身 QQ 校正：被戳方若缺失、
         // 等于 poker（误回显）或等于 bot 自身，一律记为「被戳的是 bot 自己」。
-        const pokeeIsBot = rawTarget === 0 || rawTarget === selfId || (rawTarget === poker && (!!ev.group_id || !ev.sender_id));
-        const text = pokeeIsBot
+        const pokeeIsBot = !selfPoke && (rawTarget === 0 || rawTarget === selfId || (rawTarget === poker && (!!ev.group_id || !ev.sender_id)));
+        const text = selfPoke
+          ? `${conv.label}：${poker} 戳了自己一下（被戳者=发起者本人）`
+          : pokeeIsBot
           ? `${conv.label}：${poker} 戳了你一下`
           : `${conv.label}：${poker} 戳了 ${rawTarget}`;
         await host.pushEvent({
@@ -2166,6 +2189,7 @@ export class QQWorld implements World {
           source: SOURCE,
           text,
           senderKey: conv.address,
+          meta: { conv: conv.address, pokeFrom: poker, pokeTarget: rawTarget, pokeSelf: selfPoke },
         });
       } else if (sub === 'emoji') {
         await host.pushEvent({

@@ -44,7 +44,7 @@ function fixture(t: TestContext, mode = 'active', patch = {}, packageDir = '') {
   return { world, events, call, deliver, wakes, config, fail: (v: boolean) => { fail = v; } };
 }
 
-test('私聊回戳回显不会唤醒或入箱，好友随后再次戳仍能收到', async t => {
+test('私聊戳 bot 全部直投，bot 回戳回显仍被丢弃', async t => {
   for (const mode of ['passive', 'hybrid', 'batch', 'active']) {
     const f = fixture(t, mode);
     const notice = (sender: number, target: number) => ({ post_type: 'notice', notice_type: 'notify', sub_type: 'poke',
@@ -55,9 +55,58 @@ test('私聊回戳回显不会唤醒或入箱，好友随后再次戳仍能收�
     await f.deliver(echo);
     await f.world.handleNotice(echo, true);
     await f.deliver(incoming);
-    assert.equal(f.events.filter(e => e.type === 'qq.poke').length, mode === 'active' ? 0 : 2, mode);
-    assert.equal(f.world.inbox.summary().total, mode === 'active' ? 2 : 0, mode);
+    assert.equal(f.events.filter(e => e.type === 'qq.poke').length, 2, mode);
+    assert.equal(f.world.inbox.summary().total, 0, mode);
   }
+});
+test('私聊自己戳自己直投，并显示戳了自己', async t => {
+  for (const mode of ['passive', 'hybrid', 'batch', 'active']) {
+    const f = fixture(t, mode);
+    await f.deliver({ post_type: 'notice', notice_type: 'notify', sub_type: 'poke',
+      self_id: 10001, user_id: 23456, sender_id: 23456, target_id: 23456 });
+    assert.equal(f.events.length, 1, mode);
+    assert.equal(f.events[0].type, 'qq.poke', mode);
+    assert.match(f.events[0].text, /23456 戳了自己一下（被戳者=发起者本人）/, mode);
+    assert.equal(f.events[0].meta.pokeSelf, true, mode);
+    assert.equal(f.world.inbox.summary().total, 0, mode);
+  }
+});
+test('群聊自己戳自己显示戳了自己；戳 bot 开关默认关、开启后按唤醒投递', async t => {
+  const passive = fixture(t, 'passive');
+  await passive.deliver({ post_type: 'notice', notice_type: 'notify', sub_type: 'poke',
+    self_id: 10001, group_id: 12345, user_id: 23456, sender_id: 23456, target_id: 23456 });
+  assert.equal(passive.events[0].type, 'qq.poke');
+  assert.match(passive.events[0].text, /23456 戳了自己一下（被戳者=发起者本人）/);
+
+  const off = fixture(t, 'batch', { groupPokeWake: false });
+  await off.deliver({ post_type: 'notice', notice_type: 'notify', sub_type: 'poke',
+    self_id: 10001, group_id: 12345, user_id: 23456, sender_id: 23456, target_id: 10001 });
+  assert.equal(off.events[0].type, 'qq.poke');
+  assert.match(off.events[0].text, /戳了你一下/);
+
+  const on = fixture(t, 'batch', { groupPokeWake: true });
+  await on.deliver(message(1));
+  await on.deliver({ post_type: 'notice', notice_type: 'notify', sub_type: 'poke',
+    self_id: 10001, group_id: 12345, user_id: 23456, sender_id: 23456, target_id: 10001 });
+  assert.equal(on.events.length, 1);
+  assert.equal(on.events[0].type, 'qq.message');
+  assert.equal(on.events[0].meta.wakeReason, 'poke');
+  assert.match(on.events[0].text, /戳了你一下/);
+  assert.match(on.events[0].text, /外部正文-1/);
+  assert.equal(on.world.inbox.summary().total, 0);
+});
+test('群成员加入/退出直投开关', async t => {
+  const on = fixture(t, 'batch', { directMemberEvents: true });
+  await on.deliver({ post_type: 'notice', notice_type: 'group_increase', self_id: 10001,
+    group_id: 12345, user_id: 34567, operator_id: 10001 });
+  assert.equal(on.events[0].type, 'qq.member');
+  assert.equal(on.world.inbox.summary().total, 0);
+
+  const off = fixture(t, 'batch', { directMemberEvents: false });
+  await off.deliver({ post_type: 'notice', notice_type: 'group_increase', self_id: 10001,
+    group_id: 12345, user_id: 34567, operator_id: 10001 });
+  assert.equal(off.events.length, 0);
+  assert.equal(off.world.inbox.summary().total, 1);
 });
 
 function message(id = 1, patch = {}) {
@@ -155,6 +204,8 @@ test('新面板字段可编辑，唤醒提示与接收模式一致',async t=>{
   assert.ok(panel.properties.some((p:any)=>p.key==='worlds.qqbot.batchFullDelayMinutes'));
   assert.ok(panel.properties.some((p:any)=>p.key==='worlds.qqbot.batchSilenceMinutes'));
   assert.ok(panel.properties.some((p:any)=>p.key==='worlds.qqbot.triggerKeywords'));
+  assert.ok(panel.properties.some((p:any)=>p.key==='worlds.qqbot.groupPokeWake'));
+  assert.ok(panel.properties.some((p:any)=>p.key==='worlds.qqbot.directMemberEvents'));
   assert.ok(!panel.properties.some((p:any)=>p.key==='worlds.qqbot.wsUrl'));
   assert.match(f.world.envPromptVars()['qq.receiveMode'],/批量模式/);
 });
@@ -170,17 +221,16 @@ test('新鲜群断档消息接入批量队列，陈旧补档仍只入普通未�
   assert.equal(f.world.inbox.pending('group:12345').length,0);
 });
 
-test('100 条消息、私聊、@和通知均不唤醒；peek 不泄露正文；默认一次只读5条', async (t) => {
+test('100 条群消息、@和通知均不唤醒；peek 不泄露正文；默认一次只读5条', async (t) => {
   const f = fixture(t);
   for (let id = 1; id <= 100; id++) await f.deliver(message(id));
-  await f.deliver(message(101, { message_type: 'private', group_id: undefined }));
   await f.deliver(message(102, { message: [{ type: 'at', data: { qq: '10001' } }, { type: 'text', data: { text: '请看我' } }] }));
   await f.deliver(message(103, { post_type: 'notice', notice_type: 'notify', sub_type: 'poke', target_id: 10001 }));
   await f.deliver(message(104, { group_id: 99999 }));
   await f.deliver(message(1)); // 重投去重
   assert.equal(f.events.length, 0);
   const peek = await f.call({ action: 'peek' });
-  assert.equal(JSON.parse(peek).total, 103);
+  assert.equal(JSON.parse(peek).total, 102);
   assert.doesNotMatch(peek, /外部正文|用户昵称|请看我/);
   assert.doesNotMatch(f.world.envPromptVars()['qq.unread'], /外部正文|用户昵称/);
   const read = await f.call({ action: 'read', conversation: 'group:12345' });
@@ -195,18 +245,16 @@ test('100 条消息、私聊、@和通知均不唤醒；peek 不泄露正文；�
   assert.equal(f.events[0].meta.user, 23456);
   assert.equal(Date.parse(f.events[0].ts), 1730000000000);
   assert.equal(f.world._pendingReplyConvs.size, 0);
-  assert.equal(JSON.parse(await f.call({ action: 'peek' })).total, 98);
+  assert.equal(JSON.parse(await f.call({ action: 'peek' })).total, 97);
 });
 
-test('主动私聊绕过自动聚合定时器；两次并行读取不重复消费', async (t) => {
-  const f = fixture(t, 'active', { privateAggregationWindow: 20_000 });
+test('active 私聊也直投，不进未读箱', async (t) => {
+  const f = fixture(t, 'active', { privateAggregationWindow: 0 });
   for (let n = 1; n <= 4; n++) await f.deliver(message(n, { message_type: 'private', group_id: undefined }));
-  const results = await Promise.all([f.call({ action: 'read', conversation: 'private:23456', limit: 2 }), f.call({ action: 'read', conversation: 'private:23456', limit: 2 })]);
-  assert.match(results[0].text, /外部正文-1/);
-  assert.doesNotMatch(results[1].text, /外部正文-1/);
-  assert.match(results[1].text, /外部正文-4/);
-  assert.equal(f.world.convs.get('private:23456').aggregationTimer, undefined);
-  assert.equal(f.wakes().length, 0);
+  assert.equal(f.events.length, 4);
+  assert.ok(f.events.every(e => e.meta.conv === 'private:23456'));
+  assert.equal(f.world.inbox.summary().total, 0);
+  assert.equal(f.wakes().length, 4);
 });
 
 test('长消息不会被资料包装静默截断，超大批次提前分页且保留余下未读', async (t) => {
