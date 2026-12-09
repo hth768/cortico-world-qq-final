@@ -323,6 +323,7 @@ export class QZonePoster {
     } catch (e) {
       return { ok: false, error: `获取动态详情失败：${e instanceof Error ? e.message : String(e)}` };
     }
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { ok: false, error: '动态详情响应无效' };
     return { ok: true, detail: QZonePoster.normalizeDetail(raw, tidStr) };
   }
 
@@ -512,7 +513,9 @@ export class QZonePoster {
           if (!c.commentId || !validUin(c.uin) || Number(c.uin) === selfId) continue;
           const key = JSON.stringify([tid, c.commentId]);
           if (watch.seen.includes(key)) continue;
-          if (since && (tracked || Number(post.time) >= since || c.time >= since)) {
+          const seconds = (time: number) => time > 1e12 ? time / 1000 : time;
+          const recent = c.time ? seconds(c.time) >= since : tracked || seconds(Number(post.time)) >= since;
+          if (since && recent) {
             this.onEvent({ type: 'qq.message.comment.new', data: {
               tid, commentId: c.commentId, operatorNick: c.name, text: c.content,
             } });
