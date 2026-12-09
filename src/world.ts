@@ -1,5 +1,6 @@
 import { GroupReceiver, type GroupDeliveryKind } from './group-receiver.ts';
 import { attachStickerPoolImage, attachStickerPoolImageToNodes, dropStickerSentinel, isSoloStickerTag, markStickerPoolTag, scrubStickerPoolSentinels, stickerImageSegments } from './sticker-tag.ts';
+import { isNoiseGroupText } from './noise-filter.ts';
 import { shrinkFolder, shrinkSticker } from './sticker-shrink.ts';
 import { StickerPool, shouldAttachSticker } from './sticker-pool.ts';
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -1820,6 +1821,13 @@ export class QQWorld implements World {
     let text = renderIncoming(segs, { timezone: this.config.timezone, selfId, replyText, replyRef });
     const originalText = text;
     this.log.info('HANDLE_IN kind=' + conv.kind + ' text=' + JSON.stringify(text).slice(0, 40));
+    // 群聊里的打卡式消息（纯表情 / 纯标点 / 1~6 位数字）：不回复、也不进上下文。
+    // 只认群聊，且 @ 自己、引用回复、带图片 / 语音 / 文件 / 视频 / 转发的消息一律放行。
+    if (this.config.dropNoiseGroupText && !manual && !captureHost
+      && conv.kind === 'group' && !atMe && !replySeg && isNoiseGroupText(segs)) {
+      this.log.info('群消息无内容，跳过投递', { address: conv.address });
+      return;
+    }
     // 合并转发：异步展开内容作为补充事件（不阻塞主消息投递，对齐内置 lookupForward）
     const cards = segs.filter(s => s.type === 'forward');
     if (cards.length) {
