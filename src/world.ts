@@ -496,6 +496,7 @@ export class QQWorld implements World {
     }
     this.qzone = new QZonePoster({
       cfg,
+      pollPaused: () => this.stopped || !this.host || !!this.host.isPaused?.(),
       allowsCommentReplies: () => this.config.receiveMode === 'passive',
       log: this.log,
       dataDir: this.dataDir,

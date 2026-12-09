@@ -13,6 +13,8 @@ import type { QQIdentity } from './types.ts';
 import { PublicQZone } from './qzone-public.ts';
 
 export interface QZoneAutoReplyConfig {
+  pollEnabled: boolean;
+  pollIntervalSec: number;
   enabled: boolean;
   dailyQuota: number;
   cooldownSec: number;
@@ -59,6 +61,7 @@ export interface QZonePosterOptions {
   getContext: () => string;
   getRecentImageUrl: () => string | null;
   isPaused: () => boolean;
+  pollPaused?: () => boolean;
   allowsCommentReplies: () => boolean;
   /** 评论 ingestion：把评论作为外部事件喂给框架（沉淀记忆）。类型收紧为带 ts 的 envelope，漏字段编译期即报错。 */
   pushEvent: (e: QZoneEventEnvelope) => void;
@@ -67,7 +70,15 @@ export interface QZonePosterOptions {
   identity: () => QQIdentity | null;
 }
 
+interface CommentWatch {
+  selfId: number;
+  since: number;
+  posts: string[];
+  seen: string[];
+}
+
 interface QZoneState {
+  watch?: CommentWatch;
   dailyCount: number;
   replyDailyCount: number;
   day: string;
@@ -140,6 +151,10 @@ export class QZonePoster {
 
   private state: QZoneState = { dailyCount: 0, replyDailyCount: 0, day: '', lastReplyAt: 0, lastPosts: [] };
   private timer?: ReturnType<typeof setInterval>;
+  private readonly pollPaused: () => boolean;
+  private pollTimer?: ReturnType<typeof setTimeout>;
+  private polling = false;
+  private generation = 0;
   private readonly scheduleKey = 'qzone-state.json';
 
   constructor(opts: QZonePosterOptions) {
@@ -151,6 +166,7 @@ export class QZonePoster {
     this.getContext = opts.getContext;
     this.getRecentImageUrl = opts.getRecentImageUrl;
     this.isPaused = opts.isPaused;
+    this.pollPaused = opts.pollPaused ?? opts.isPaused;
     this.allowsCommentReplies = opts.allowsCommentReplies;
     this.pushEvent = opts.pushEvent;
     this.requestLLM = opts.requestLLM;
@@ -175,10 +191,20 @@ export class QZonePoster {
     if (this.timer) return;
     const sec = Math.max(10, this.cfg.tickSec || 600);
     this.timer = setInterval(() => this.tick().catch((e) => this.log.error('tick error', e)), sec * 1000);
+    if (this.cfg.enabled && this.cfg.autoReplyComments.pollEnabled) {
+      const generation = this.generation;
+      const run = async () => {
+        await this.pollComments();
+        if (generation === this.generation) this.pollTimer = setTimeout(run, this.cfg.autoReplyComments.pollIntervalSec * 1000);
+      };
+      this.pollTimer = setTimeout(run, 10000);
+    }
     this.log.info('started', { tickSec: sec });
   }
 
   stop(): void {
+    this.generation++;
+    clearTimeout(this.pollTimer);
     this.recentFeedOwners = undefined;
     if (this.timer) {
       clearInterval(this.timer);
@@ -451,6 +477,56 @@ export class QZonePoster {
     });
   }
 
+  private watchFor(selfId: number): CommentWatch {
+    if (this.state.watch?.selfId !== selfId) {
+      this.state.watch = { selfId, since: 0, posts: [], seen: [] };
+    }
+    return this.state.watch;
+  }
+
+  /** 只扫描本账号的说说。详情失败时不推进该条的基线。 */
+  async pollComments(): Promise<void> {
+    const selfId = this.identity()?.selfId;
+    const generation = this.generation;
+    const stale = () => generation !== this.generation || this.pollPaused() || this.identity()?.selfId !== selfId;
+    if (!selfId || !this.cfg.enabled || !this.cfg.autoReplyComments.pollEnabled || this.polling || stale()) return;
+    this.polling = true;
+    try {
+      const raw = await this.callApi('get_qzone_msg_list', { pos: 0, num: 5 }) as { msglist?: Record<string, unknown>[] };
+      if (stale()) return;
+      if (!Array.isArray(raw?.msglist)) throw new Error('缺少 msglist');
+      const watch = this.watchFor(selfId);
+      const since = watch.since;
+      if (!since) watch.since = Math.floor(Date.now() / 1000);
+      for (const post of raw.msglist.slice(0, 5)) {
+        const tid = String(post?.tid ?? '').trim();
+        if (!tid || (post.uin != null && Number(post.uin) !== selfId)) continue;
+        const result = await this.getDetail(tid, selfId);
+        if (stale()) return;
+        if (!result.detail || result.detail.tid !== tid) {
+          this.log.warn('空间评论详情不可用，跳过该说说');
+          continue;
+        }
+        const tracked = watch.posts.includes(tid);
+        for (const c of result.detail.comments.slice(0, 200)) {
+          if (!c.commentId || !validUin(c.uin) || Number(c.uin) === selfId) continue;
+          const key = JSON.stringify([tid, c.commentId]);
+          if (watch.seen.includes(key)) continue;
+          if (since && (tracked || Number(post.time) >= since || c.time >= since)) {
+            this.onEvent({ type: 'qq.message.comment.new', data: {
+              tid, commentId: c.commentId, operatorNick: c.name, text: c.content,
+            } });
+          } else watch.seen.push(key);
+        }
+        watch.posts = [...watch.posts.filter(id => id !== tid), tid].slice(-50);
+      }
+      watch.seen = watch.seen.slice(-4000);
+      this.save();
+    } catch {
+      this.log.warn('空间评论轮询失败，请确认协议端支持 get_qzone_msg_list 和 get_qzone_msg_detail');
+    } finally { this.polling = false; }
+  }
+
   /** 评论事件：沉淀为外部事件 + 若开启自动回复则请主模型回复。 */
   onEvent(e: { type?: string; data?: Record<string, unknown> }): void {
     const data = (e.data ?? {}) as Record<string, unknown>;
@@ -458,6 +534,16 @@ export class QZonePoster {
     const tid = String(data.tid ?? '');
     const commentId = String(data.commentId ?? '');
     if (!commentId) return;
+    const selfId = this.identity()?.selfId;
+    if (selfId && tid && this.cfg.autoReplyComments.pollEnabled) {
+      if (Number(data.operatorUin ?? data.uin) === selfId) return;
+      const watch = this.watchFor(selfId);
+      const key = JSON.stringify([tid, commentId]);
+      if (watch.seen.includes(key)) return;
+      watch.seen.push(key);
+      watch.seen = watch.seen.slice(-4000);
+      this.save();
+    }
     const p = data as { text?: string; operatorNick?: string };
     // 1) 把评论作为外部事件喂给框架（沉淀记忆、让 bot「看见」）
     this.pushEvent({
@@ -542,6 +628,8 @@ export class QZonePoster {
         if (typeof raw.replyDailyCount === 'number') this.state.replyDailyCount = raw.replyDailyCount;
         if (typeof raw.day === 'string') this.state.day = raw.day;
         if (typeof raw.lastReplyAt === 'number') this.state.lastReplyAt = raw.lastReplyAt;
+        const w = raw.watch;
+        if (validUin(w?.selfId) && Number.isFinite(w.since) && Array.isArray(w.posts) && Array.isArray(w.seen)) this.state.watch = w;
         if (Array.isArray(raw.lastPosts)) this.state.lastPosts = raw.lastPosts;
       }
     } catch (e) {
@@ -553,7 +641,8 @@ export class QZonePoster {
     try {
       const file = path.join(this.dataDir, this.scheduleKey);
       fs.mkdirSync(this.dataDir, { recursive: true });
-      fs.writeFileSync(file, JSON.stringify(this.state), 'utf8');
+      fs.writeFileSync(file + '.tmp', JSON.stringify(this.state), 'utf8');
+      fs.renameSync(file + '.tmp', file);
     } catch (e) {
       this.log.warn('save failed', e);
     }

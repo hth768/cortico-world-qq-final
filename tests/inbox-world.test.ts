@@ -1447,3 +1447,32 @@ test('群消息在历史、未读和断档补收前过滤，保留私聊', async
     assert.equal(f.events.length + f.world.inbox.summary().total, 1);
   }
 });
+
+test('空间轮询静默建立基线、排除本人、与推送及重启去重，遵守配额和收件箱模式', async t => {
+  for (const mode of ['passive', 'active', 'hybrid', 'batch']) {
+    const qzone = structuredClone(QQ_DEFAULTS.qzone);
+    qzone.enabled = true;
+    Object.assign(qzone.autoReplyComments, { enabled: true, pollEnabled: true, cooldownSec: 0, dailyQuota: 1 });
+    const f = fixture(t, mode, { qzone });
+    const comments = [{ comment_id: 0, uin: 12345, content: '历史' }];
+    f.world.driver.callApi = async (action: string, params: any) => {
+      if (action === 'get_qzone_msg_list') return { msglist: [{ tid: 'a' }] };
+      assert.equal(action, 'get_qzone_msg_detail');
+      assert.equal(params.target_uin, 10001);
+      return { tid: 'a', comments };
+    };
+    f.world.initQzone();
+    await f.world.qzone.pollComments();
+    assert.equal(f.events.length + f.world.inbox.summary().total, 0);
+    comments.push({ comment_id: 1, uin: 10001, content: '本人' }, { comment_id: 2, uin: 23456, content: '新评论' });
+    await f.world.qzone.pollComments();
+    f.world.qzone.onEvent({ type: 'qq.message.comment.new', data: { tid: 'a', commentId: 2 } });
+    f.world.qzone.stop();
+    f.world.initQzone();
+    comments.push({ comment_id: 3, uin: 23456, content: '新评论2' });
+    await f.world.qzone.pollComments();
+    assert.equal(f.events.filter(e => e.type === 'qq.qzone.reply').length, mode === 'passive' ? 1 : 0);
+    assert.equal(f.events.filter(e => e.type === 'qq.qzone.comment').length, mode === 'passive' ? 2 : 0);
+    assert.equal(f.world.inbox.summary().total, mode === 'passive' ? 0 : 2);
+  }
+});

@@ -481,6 +481,8 @@ export const QQ_DEFAULTS: QQWorldConfig = {
     permission: 1,
     imageMode: 'none',
     autoReplyComments: {
+      pollEnabled: false,
+      pollIntervalSec: 180,
       enabled: false,
       dailyQuota: 20,
       cooldownSec: 30,
@@ -738,6 +740,8 @@ export const QQ_CONFIG_GROUP: ConfigGroup = {
       'worlds.qqbot.qzone.dailyQuota': { type: 'integer', title: '每日自动动态上限', minimum: 0, maximum: 50, 'x-hot': true, description: '后台自动发动态的每日条数上限（0=不限）。' },
       'worlds.qqbot.qzone.permission': { type: 'integer', title: '动态可见权限', minimum: 1, maximum: 128, 'x-hot': true, description: 'ugc_right：1=公开（默认）/4=好友/16=指定人/64=仅自己/128=黑名单（值随 NapCat/SnowLuma 版本）。' },
       'worlds.qqbot.qzone.imageMode': { type: 'string', title: '自动附图', enum: ['none', 'recent'], 'x-hot': true, description: '未指定 images 时生效：none=不附图，recent=使用最近 QQ 图片。显式 images 支持公开链接、base64 和库内图片/表情包标记（不支持任意本机路径）。' },
+      'worlds.qqbot.qzone.autoReplyComments.pollEnabled': { type: 'boolean', title: '轮询自己空间的新评论', 'x-hot': false, description: '协议端不上报评论时使用。首次静默记录最近 5 条说说的一级评论，之后按接收模式处理。自动回复需另开，重启生效。' },
+      'worlds.qqbot.qzone.autoReplyComments.pollIntervalSec': { type: 'integer', minimum: 60, maximum: 86400, title: '空间评论轮询间隔（秒）', 'x-hot': false, description: '默认 180 秒。重启生效。' },
       'worlds.qqbot.qzone.autoReplyComments.enabled': { type: 'boolean', title: '自动回复空间评论', 'x-hot': false, description: '收到空间评论时自动生成并回复。需重启生效。' },
       'worlds.qqbot.qzone.commentAction': { type: 'string', title: '评论回复 action', 'x-hot': true, description: '回复评论用的 OneBot action（NapCat/SnowLuma 为 `comment_qzone`；不同版本可能不同，留 `auto` 即用内置默认值）。' },
       'worlds.qqbot.proactive.withNickname': { type: 'boolean', title: '主动说话带昵称/称呼', 'x-hot': true, description: '开启时主动消息会称呼对方昵称；关闭后不称呼对方具体名字，直接用「你」即可。改完即时生效。' },
@@ -1069,6 +1073,8 @@ export function normalizeConfig(raw: QQConfigSection): QQWorldConfig {
   const ar = q.autoReplyComments;
   Object.assign(ar, { ...QQ_DEFAULTS.qzone.autoReplyComments, ...ar });
   if (typeof ar.enabled !== 'boolean') ar.enabled = false;
+  ar.pollEnabled = ar.pollEnabled === true;
+  ar.pollIntervalSec = Number.isFinite(ar.pollIntervalSec) ? Math.max(60, Math.min(86400, Math.round(ar.pollIntervalSec))) : 180;
   if (typeof ar.dailyQuota !== 'number') ar.dailyQuota = QQ_DEFAULTS.qzone.autoReplyComments.dailyQuota;
   if (typeof ar.cooldownSec !== 'number') ar.cooldownSec = QQ_DEFAULTS.qzone.autoReplyComments.cooldownSec;
   if (typeof q.commentAction !== 'string' || !q.commentAction) q.commentAction = QQ_DEFAULTS.qzone.commentAction;
