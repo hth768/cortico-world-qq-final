@@ -13,6 +13,7 @@
  *    收/发入口（transcribeRecord / synthesizeVoice / checkVoiceDeps）无需改动。
  *  是否发语音由主模型在 qq_send 的 voice 参数中直接决定，不再调用额外的语义判定模型。
  */
+import { faceIdByName } from './qface-map.ts';
 import { writeFileSync, existsSync, mkdirSync } from 'node:fs';
 import { isPublicHttpUrl } from './file-store.ts';
 import { downloadBytes } from './download.ts';
@@ -666,10 +667,13 @@ export async function transcribeRecord(
 export function cleanForTts(input: string): string {
   const raw = String(input ?? '');
   const s = raw
-    .replace(/\[[^\]]{1,40}\]/g, '')                                        // [表情包:xx.gif] / [旺柴] 这类标记
-    .replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}\u{200D}]/gu, '') // emoji 与变体选择符
-    .replace(/[（(][^）)]{0,24}[）)]/g, (m) => (/[\u4e00-\u9fff]/.test(m) ? m : '')) // 纯符号括号，如 (´・ω・`)
-    .replace(/[~～]+/g, '')
+    .replace(/\[([^[\]\r\n]{1,256})\]/g, (mark, name: string) =>
+      /^(?:表情包[:：]|表情(?:[:：]|\d+|$)|图片[:：])/.test(name) || faceIdByName(name) !== null ? ' ' : mark)
+    .replace(/\p{RGI_Emoji}/gv, ' ')
+    .replace(/[（(]([^()（）\r\n]{1,24})[）)]/g, (mark, inner: string) =>
+      /^[\p{P}\p{S}\sωΩ▽Ддヮツ]+$/u.test(inner) && /[\p{P}\p{S}]/u.test(inner) ? ' ' : mark)
+    .replace(/(?<=\d)\s*[~～]\s*(?=\d)/g, '到')
+    .replace(/[~～]+(?=\s|$|[。！？，])/g, ' ')
     .replace(/\s{2,}/g, ' ')
     .trim();
   return s || raw;

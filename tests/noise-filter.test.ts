@@ -43,3 +43,8 @@ test('带媒体的消息不算无内容', () => {
 test('空消息段不判为无内容（交给其它逻辑处理）', () => {
   assert.equal(isNoiseGroupText([]), false);
 });
+
+test('保留时间、小数、金额，识别组合 emoji 和字符串消息', () => {
+  for (const text of ['12:30', '3.14', '￥50', '1+1', '1 2', '[CQ:at,qq=1]666']) assert.equal(isNoiseGroupText(text), false);
+  for (const text of ['❤️', '👨‍👩‍👦', '666']) assert.equal(isNoiseGroupText(text), true);
+});

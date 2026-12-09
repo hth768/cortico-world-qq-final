@@ -8,7 +8,7 @@ import { QQWorld } from '../src/world.ts';
 import { QQ_DEFAULTS } from '../src/config.ts';
 import sharp from 'sharp';
 import { animationMime } from '../src/image-attachments.ts';
-import { getVoiceProvider } from '../src/voice.ts';
+import { cleanForTts, getVoiceProvider } from '../src/voice.ts';
 
 // 可用同一组行为测试校验实际打包入口；仍只连接假宿主与假协议端。
 const releaseRoot = process.env.QQ_FINAL_TEST_PACKAGE;
@@ -1428,4 +1428,22 @@ test('Breeze 使用音色路径和密钥头；缺少密钥时报告变量名并�
   }
   assert.equal(request.mock.callCount(), 1);
   assert.doesNotMatch(warnings.join(' '), /test-only/);
+});
+
+test('朗读过滤装饰，保留数字区间、单位和方括号正文', () => {
+  assert.equal(cleanForTts('😭 [旺柴] [表情包:a.gif] 你好 (´・ω・`)～'), '你好');
+  assert.equal(cleanForTts('[重要] (API) （10mg） 9~12 点'), '[重要] (API) （10mg） 9到12 点');
+});
+
+test('群消息在历史、未读和断档补收前过滤，保留私聊', async t => {
+  for (const mode of ['active', 'hybrid', 'passive', 'batch']) {
+    const f = fixture(t, mode, { dropNoiseGroupText: true });
+    await f.deliver(message(1, { message: '666' }));
+    await f.world.deliverRecovered('group:12345', message(2, { message: '❤️' }), false);
+    assert.equal(f.world.inbox.summary().total, 0);
+    assert.equal(f.events.length, 0);
+    assert.equal(f.world.groupHistory.get('group:12345')?.length ?? 0, 0);
+    await f.deliver(message(3, { message_type: 'private', group_id: undefined, message: '666' }));
+    assert.equal(f.events.length + f.world.inbox.summary().total, 1);
+  }
 });

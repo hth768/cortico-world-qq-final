@@ -1316,6 +1316,7 @@ export class QQWorld implements World {
     const id = Number(address.slice(separator + 1));
     if ((kind !== 'group' && kind !== 'private') || !Number.isSafeInteger(id) || id <= 0) return;
     if (!this.isListened(kind, id)) return;
+    if (kind === 'group' && this.config.dropNoiseGroupText && isNoiseGroupText(event.message)) return;
     const messageId = Number(event.message_id);
     if (Number.isSafeInteger(messageId) && messageId !== 0) {
       const key = messageKey(address, event);
@@ -1470,6 +1471,7 @@ export class QQWorld implements World {
     // 自己回声丢弃（双重保险：NapCat reverse 有时把自身消息以普通 message 回报，
     // 且 identity 偶发未加载，故同时用事件自带的 self_id 判定 sender===self，过滤更稳健）。
     if ((this.identity && Number(ev.user_id) === this.identity.selfId) || Number(ev.user_id) === Number(ev.self_id)) return;
+    if (kind === 'group' && this.config.dropNoiseGroupText && isNoiseGroupText(ev.message)) return;
     const conv = this.ensureConv(kind, id);
     conv.lastMessageAt = Date.now();
     this.proactive?.notifyReply(conv.address);
@@ -1821,13 +1823,6 @@ export class QQWorld implements World {
     let text = renderIncoming(segs, { timezone: this.config.timezone, selfId, replyText, replyRef });
     const originalText = text;
     this.log.info('HANDLE_IN kind=' + conv.kind + ' text=' + JSON.stringify(text).slice(0, 40));
-    // 群聊里的打卡式消息（纯表情 / 纯标点 / 1~6 位数字）：不回复、也不进上下文。
-    // 只认群聊，且 @ 自己、引用回复、带图片 / 语音 / 文件 / 视频 / 转发的消息一律放行。
-    if (this.config.dropNoiseGroupText && !manual && !captureHost
-      && conv.kind === 'group' && !atMe && !replySeg && isNoiseGroupText(segs)) {
-      this.log.info('群消息无内容，跳过投递', { address: conv.address });
-      return;
-    }
     // 合并转发：异步展开内容作为补充事件（不阻塞主消息投递，对齐内置 lookupForward）
     const cards = segs.filter(s => s.type === 'forward');
     if (cards.length) {
@@ -4255,7 +4250,7 @@ export class QQWorld implements World {
             const raw = typeof args.text === 'string' ? args.text : '';
             // QQ 客户端把真 @ 和正文渲染在同一行，正文紧贴「@全体成员」后面很难看。
             // 这里补一个换行，让正文从 @ 的下一行开始；正文自己已经以换行开头就不重复加。
-            const text = raw && !raw.startsWith('\n') ? `\n${raw}` : raw;
+            const text = raw && !/^[\r\n]/.test(raw) ? `\n${raw}` : raw;
             const driver = this.driver;
             if (!driver) return '未连接到 NapCat，无法发送。';
             try {
