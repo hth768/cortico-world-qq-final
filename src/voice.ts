@@ -656,6 +656,25 @@ export async function transcribeRecord(
 }
 
 /** 发：把文字合成语音 record 段。返回 null 表示合成失败（调用方回退文字）。 */
+/**
+ * 送进 TTS 之前，把「念出来很奇怪」的装饰去掉。
+ *
+ * 模型偶尔会写颜文字、emoji、[表情包:xx.gif] 这类标记。文字消息里它们没问题，
+ * 但 TTS 会把符号逐个念出来，听起来像机器报符号。这里只清洗朗读用的文本，
+ * 不改实际发出的消息正文。清洗后为空就回退原文，避免合成空串。
+ */
+export function cleanForTts(input: string): string {
+  const raw = String(input ?? '');
+  const s = raw
+    .replace(/\[[^\]]{1,40}\]/g, '')                                        // [表情包:xx.gif] / [旺柴] 这类标记
+    .replace(/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0F}\u{200D}]/gu, '') // emoji 与变体选择符
+    .replace(/[（(][^）)]{0,24}[）)]/g, (m) => (/[\u4e00-\u9fff]/.test(m) ? m : '')) // 纯符号括号，如 (´・ω・`)
+    .replace(/[~～]+/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  return s || raw;
+}
+
 export async function synthesizeVoice(
   text: string,
   address: string,
@@ -663,7 +682,8 @@ export async function synthesizeVoice(
   cfg: RuntimeVoiceCfg,
   log: VoiceLog,
 ): Promise<RecordSeg | null> {
-  return getVoiceProvider(cfg.provider, log).synthesize({ text, address, driver, cfg, log });
+  const spoken = cleanForTts(text);
+  return getVoiceProvider(cfg.provider, log).synthesize({ text: spoken, address, driver, cfg, log });
 }
 
 /** 依赖检查：按当前供应商的 checkDeps 判定可用性。 */
