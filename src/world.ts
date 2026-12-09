@@ -4244,7 +4244,10 @@ export class QQWorld implements World {
           case 'at_all': {
             const auth = await adminAuthorize(ctx, args);
             if (!auth.ok) return auth.text ?? '未授权执行该管理操作。';
-            const text = typeof args.text === 'string' ? args.text : '';
+            const raw = typeof args.text === 'string' ? args.text : '';
+            // QQ 客户端把真 @ 和正文渲染在同一行，正文紧贴「@全体成员」后面很难看。
+            // 这里补一个换行，让正文从 @ 的下一行开始；正文自己已经以换行开头就不重复加。
+            const text = raw && !raw.startsWith('\n') ? `\n${raw}` : raw;
             const driver = this.driver;
             if (!driver) return '未连接到 NapCat，无法发送。';
             try {
