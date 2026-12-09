@@ -1,5 +1,14 @@
 # cortico-world-qq-final
 
+## 0.6.63 群视频、消息过滤与空间评论
+
+以下开关位于 `worlds.qqbot`，默认均关闭。
+
+- **群视频链接自动回传**（`autoVideoLink`）只处理已监听群的新消息，文本和 JSON 分享卡片都可触发，无需 @。主动查收、私聊、历史补收和自己的回显不触发。请只在有权下载和转发相关内容的群使用。可识别 B 站、抖音、小红书、快手、YouTube、微博的部分视频链接，实际可用性取决于站点和 yt-dlp。只尝试无需登录的公开 MP4，跳过直播、播放列表和标为音乐的内容。仅有独立画面流时可能无声。
+- 在运行 Cortico 的环境准备 Python 3.11+，用 `python -m pip install -U yt-dlp` 安装解析依赖。缺依赖时记录警告并暂停尝试 10 分钟。FFmpeg 可选，用于尝试将非 H.264 视频转码，20 秒内未完成则保留原文件。每群 8 秒内最多开始一次，同链接同群去重 10 分钟，并行最多 2 个任务。下载上限 60 MiB，超限会提示。仅本地协议端明确拒绝视频时尝试改发群文件，发送超时不重发。临时文件在任务结束后清理。
+- **丢弃无内容群消息**（`dropNoiseGroupText`）在写历史和入箱之前过滤纯表情、纯标点、1～6 位纯数字。保留时间、小数、@、引用和媒体。需要接收数字验证码、投票等内容的群请保持关闭。
+- **轮询自己空间的新评论**（`qzone.autoReplyComments.pollEnabled`）需同时开启 `qzone.enabled` 并重启。协议端需支持 `get_qzone_msg_list` 和 `get_qzone_msg_detail`。首次扫描只记录现状，后续检查最近 5 条自己的说说，每条最多检查 200 条一级评论。轮询与原生推送共用去重记录。仅被动模式在 `qzone.autoReplyComments.enabled=true` 且 `qzone.commentAction=auto` 时按配额和冷却请求自动回评；其余模式进收件箱。
+
 ## 0.6.52：批量接收与随机表情池
 
 以下功能基于 0.6.51 加入，可在「接收与发送策略」面板统一设置，原有配置面板也可编辑。
@@ -140,6 +149,8 @@ Cortico 的 **QQ（OneBot v11 / NapCat）** World 扩展。以 `fat-fish` 仓库
 | `qzone.dailyQuota` | `5` | 每日自动发表上限（0=不限） |
 | `qzone.permission` | `1` | 动态可见权限 `ugc_right`：1=公开（默认）/4=好友/16=指定人/64=仅自己/128=黑名单（值随 NapCat/SnowLuma 版本） |
 | `qzone.imageMode` | `none` | `none`=不附图 / `recent`=自动附上最近一条收到的 QQ 图片 |
+| `qzone.autoReplyComments.pollEnabled` | `false` | 轮询自己空间的新评论，独立于自动回复，重启生效 |
+| `qzone.autoReplyComments.pollIntervalSec` | `180` | 轮询间隔，范围 60～86400 秒，重启生效 |
 | `qzone.autoReplyComments.enabled` | `false` | 收到空间评论时自动回复（需重启生效） |
 | `qzone.autoReplyComments.dailyQuota` | `20` | 每日自动回评上限（0=不限） |
 | `qzone.autoReplyComments.cooldownSec` | `30` | 两条自动回评之间的最小间隔(秒) |
