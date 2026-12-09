@@ -1476,3 +1476,39 @@ test('空间轮询静默建立基线、排除本人、与推送及重启去重�
     assert.equal(f.world.inbox.summary().total, mode === 'passive' ? 0 : 2);
   }
 });
+
+test('@全体正文单独起行，保留已有换行和空正文', async t => {
+  const f = fixture(t, 'passive', { admin: { ...QQ_DEFAULTS.admin, enabled: true, allowSelf: true }, groupSpeak: { enabled: false } });
+  const calls: any[] = [];
+  f.world.driver.callApi = async (_: string, params: any) => calls.push(params.message);
+  for (const text of ['公告', '\n公告', '\r\n公告', '\r公告', '']) {
+    await f.world.tools().find((x: any) => x.name === 'qq_admin').handler({ action: 'at_all', group: 12345, text }, { role: 'group:12345' });
+  }
+  assert.deepEqual(calls.map(m => m[1].data.text), ['\n公告', '\n公告', '\r\n公告', '\r公告', '']);
+});
+
+test('自动视频限监听群和实时消息，明确拒绝才回退群文件，超时不重发', async t => {
+  for (const reason of ['成功', '[OneBot API 失败] action=send_group_msg retcode=100', 'timeout', 'paused']) {
+    const f = fixture(t, 'passive', { autoVideoLink: true, mode: 'reverse', wsHost: '127.0.0.1' });
+    const calls: string[] = [];
+    let count = 0;
+    f.world.fetchVideo = async (_: string, _bins: string[], _signal: AbortSignal, send: Function) => {
+      count++;
+      if (reason === 'paused') f.world.host.isPaused = () => true;
+      await send('file.mp4', Buffer.from('sample'));
+    };
+    f.world.driver.callApi = async (action: string) => {
+      calls.push(action);
+      if (action === 'send_group_msg' && reason !== '成功') throw new Error(reason);
+    };
+    const ev = message(1, { message: [{ type: 'text', data: { text: 'https://b23.tv/abc' } }] });
+    await f.deliver({ ...ev, group_id: 99999 });
+    await f.deliver({ ...ev, user_id: 10001 });
+    await f.deliver({ ...ev, post_type: 'message_sent' });
+    assert.equal(count, 0);
+    await f.deliver(ev);
+    await f.deliver({ ...ev, message_id: 2 });
+    assert.equal(count, 1);
+    assert.deepEqual(calls, reason === 'paused' ? [] : reason.startsWith('[') ? ['send_group_msg', 'upload_group_file'] : ['send_group_msg']);
+  }
+});

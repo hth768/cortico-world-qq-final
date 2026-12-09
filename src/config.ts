@@ -150,6 +150,7 @@ export interface QQWorldConfig {
    * 只作用于群聊，且 @ 自己、引用回复、带图片/语音/文件/视频/转发的消息一律放行。
    */
   dropNoiseGroupText: boolean;
+  autoVideoLink: boolean;
   /** 表情池附图时先单独发一条图片消息、再发文字（不开则把图片塞进标记所在那条气泡）。 */
   stickerPoolSeparate: boolean;
   /** 表情池图片最长边（px）：超过就先等比压到该尺寸内再发，0=不压缩。 */
@@ -421,6 +422,7 @@ export const QQ_DEFAULTS: QQWorldConfig = {
   splitNoSplitChars: 0,
   splitForwardChars: 0,
   dropNoiseGroupText: false,
+  autoVideoLink: false,
   stickerPoolSeparate: true,
   stickerPoolMaxSide: 250,
   stickerPoolShrinkOnStart: false,
@@ -693,6 +695,7 @@ export const QQ_CONFIG_GROUP: ConfigGroup = {
       'worlds.qqbot.splitMinSentenceChars': { type: 'integer', title: '短句合并·字数内不单独成条', minimum: 0, maximum: 100, 'x-hot': true, description: '一句的「字数」（不计空白和标点）低于该值时，不单独发一条，直接并到相邻那条消息里，避免「太棒了！」「确实。」这种碎气泡。0=关闭。默认 0（关闭）。' },
       'worlds.qqbot.splitNoSplitChars': { type: 'integer', title: '超长整段·字数达到就不拆', minimum: 0, maximum: 5000, 'x-hot': true, description: '整段回复字数达到该值时放弃按句拆分，整段作为一条消息发出（仍是普通气泡，仍遵守单条字节上限）。0=关闭。默认 0（关闭）。应与下面的「转合并转发」同序：本项小于它。' },
       'worlds.qqbot.splitForwardChars': { type: 'integer', title: '转合并转发·字数达到就发卡片', minimum: 0, maximum: 20000, 'x-hot': true, description: '整段回复字数达到该值时，改用「合并转发」一张卡片发送（每 sentencesPerMessage 句一个节点）。协议端不支持 send_forward_msg 时自动回退成普通分段发送，不会丢内容。0=关闭。默认 0（关闭）。' },
+      'worlds.qqbot.autoVideoLink': { type: 'boolean', title: '群视频链接自动回传', 'x-hot': true, description: '仅在有权下载并分享视频的监听群启用。无需 @，主动查收模式不发送。依赖 Python 和 yt-dlp，可选 FFmpeg；单个上限 60 MiB，默认关闭。' },
       'worlds.qqbot.dropNoiseGroupText': { type: 'boolean', title: '丢弃无内容群消息', 'x-hot': true, description: '开启后，群里「纯表情」「纯标点」「1~6 位纯数字」（666 / 1 / 2333）这类打卡消息既不回复、也不进上下文，省 token 也免刷屏。只作用于群聊；@ 自己、引用回复、带图片 / 语音 / 文件 / 视频 / 转发的消息一律放行。默认关闭。' },
       'worlds.qqbot.stickerPoolSeparate': { type: 'boolean', title: '表情单独发一条（先图后文）', 'x-hot': true, description: '开启后表情池命中的图不再塞进正文气泡，而是先单独发一条图片消息、再发文字（拆成多条时也是整张图在前）。关闭则图片和标记所在那句话放同一条消息里。默认开启。' },
       'worlds.qqbot.stickerPoolMaxSide': { type: 'integer', title: '表情图片最长边(px)', minimum: 0, maximum: 4096, 'x-hot': true, description: '表情池的图超过这个尺寸时，发送前用 ffmpeg 等比压到框内（例如 250 → 最长边 250px），压缩结果缓存在部署数据目录下的 data/sticker-shrink 里复用。0=不压缩，按原图发送。默认 250。' },
@@ -806,6 +809,7 @@ export const QQ_PATCH_KEYS: string[] = [
   'splitNoSplitChars',
   'splitForwardChars',
   'dropNoiseGroupText',
+  'autoVideoLink',
   'sendIntervalMs',
   'sendIntervalByChars',
   'sendIntervalCharsMin',
@@ -979,6 +983,7 @@ export function normalizeConfig(raw: QQConfigSection): QQWorldConfig {
   if (typeof c.forwardByMessageId !== 'boolean') c.forwardByMessageId = QQ_DEFAULTS.forwardByMessageId;
   if (typeof c.splitReplyBySentence !== 'boolean') c.splitReplyBySentence = true;
   if (typeof c.dropNoiseGroupText !== 'boolean') c.dropNoiseGroupText = QQ_DEFAULTS.dropNoiseGroupText;
+  c.autoVideoLink = c.autoVideoLink === true;
   if (typeof c.sentencesPerMessage !== 'number') c.sentencesPerMessage = 1;
   if (c.atPosition !== 'head' && c.atPosition !== 'tail') c.atPosition = 'head';
   if (!Number.isInteger(c.splitMinSentenceChars) || c.splitMinSentenceChars < 0 || c.splitMinSentenceChars > 100) c.splitMinSentenceChars = QQ_DEFAULTS.splitMinSentenceChars;

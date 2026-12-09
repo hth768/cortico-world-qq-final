@@ -1,5 +1,6 @@
 import { GroupReceiver, type GroupDeliveryKind } from './group-receiver.ts';
 import { attachStickerPoolImage, attachStickerPoolImageToNodes, dropStickerSentinel, isSoloStickerTag, markStickerPoolTag, scrubStickerPoolSentinels, stickerImageSegments } from './sticker-tag.ts';
+import { MissingVideoDependency, videoLink, VideoError, VideoGate, withVideo } from './auto-video.ts';
 import { isNoiseGroupText } from './noise-filter.ts';
 import { shrinkFolder, shrinkSticker } from './sticker-shrink.ts';
 import { StickerPool, shouldAttachSticker } from './sticker-pool.ts';
@@ -956,6 +957,7 @@ export class QQWorld implements World {
 
   async stop(): Promise<void> {
     this.stopped = true;
+    for (const job of this.videoJobs) job.abort();
     for (const c of this.convs.values()) {
       if (c.aggregationTimer) {
         clearTimeout(c.aggregationTimer);
@@ -1495,6 +1497,7 @@ export class QQWorld implements World {
       this.processedIds.add(key);
       if (this.processedIds.size > 60000) this.processedIds.clear();
     }
+    if (kind === 'group' && this.config.autoVideoLink) void this.autoVideo(id, ev);
     this.quotes.capture(address, ev, sender, this.config.timezone);
     this.enqueue(async () => {
       if (!this.isListened(kind, id)) return;
@@ -2797,6 +2800,62 @@ export class QQWorld implements World {
       this.log.info('表情池：启动时压缩结束', { scanned: r.scanned, shrunk: r.shrunk, skipped: r.skipped, failed: r.failed });
     } catch (e) {
       this.log.warn('表情池：启动时压缩异常', { err: String(e) });
+    }
+  }
+
+  private readonly videoGate = new VideoGate();
+  private readonly videoJobs = new Set<AbortController>();
+  private fetchVideo = withVideo;
+  private videoRetryAt = 0;
+
+  private async autoVideo(group: number, ev: OneBotMessage): Promise<void> {
+    const driver = this.driver;
+    const account = this.identity?.selfId;
+    const address = 'group:' + group;
+    const allowed = () => !this.stopped && this.host && !this.host.isPaused?.() && this.config.autoVideoLink
+      && this.config.receiveMode !== 'active' && driver === this.driver && account === this.identity?.selfId
+      && this.isListened('group', group) && !this.checkAntiLoop(address);
+    if (Date.now() < this.videoRetryAt || !driver || !account || (ev.self_id && ev.self_id !== account) || !allowed()) return;
+    const url = videoLink(ev.message);
+    const key = account + ':' + address;
+    if (!url || !this.videoGate.begin(key, url)) return;
+    const job = new AbortController();
+    this.videoJobs.add(job);
+    const deliver = async (send: () => Promise<void>) => {
+      if (!allowed() || job.signal.aborted) return;
+      await this.guardedSend(address, async () => {
+        await send();
+        this.recordGroupSpeak(address);
+        this.recordAntiLoop(address);
+        return '';
+      });
+    };
+    try {
+      await this.fetchVideo(url, buildFfmpegCandidates(this.config.asr.ffmpegPath, this.packageDir), job.signal,
+        (path, bytes) => deliver(async () => {
+          try {
+            await driver.callApi('send_group_msg', { group_id: group, message: [
+              { type: 'video', data: { file: 'base64://' + bytes.toString('base64') } },
+            ] });
+          } catch (e) {
+            // 超时或断连时可能已经发出，只有协议端明确拒绝视频才尝试群文件。
+            if (!(e instanceof Error) || !e.message.startsWith('[OneBot API 失败] action=send_group_msg ')
+              || !allowed() || job.signal.aborted || this.protocolIsRemote()) throw e;
+            await driver.callApi('upload_group_file', { group_id: group, file: path, name: 'video.mp4' });
+          }
+        }));
+    } catch (e) {
+      if (job.signal.aborted) return;
+      this.log.warn('群视频自动回传失败', { group, reason: e instanceof VideoError ? e.message : '下载或发送未确认' });
+      if (e instanceof MissingVideoDependency) { this.videoRetryAt = Date.now() + 600000; return; }
+      if (e instanceof VideoError) {
+        await deliver(async () => {
+          await driver.callApi('send_group_msg', { group_id: group, message: [{ type: 'text', data: { text: e.message } }] });
+        }).catch(() => this.log.warn('群视频提示发送失败', { group }));
+      }
+    } finally {
+      this.videoJobs.delete(job);
+      this.videoGate.end(key);
     }
   }
 
