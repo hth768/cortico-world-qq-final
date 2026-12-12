@@ -13,7 +13,9 @@ export const INBOX_LIMITS = { perConversation: 200, total: 2000, bytes: 16 * 102
 export function pokeTarget(ev: OneBotMessage, selfId: number) {
   const poker = Number(ev.sender_id) || Number(ev.user_id) || 0;
   const rawTarget = Number(ev.target_id) || 0;
-  const selfPoke = poker > 0 && poker !== selfId && rawTarget === poker && (!ev.group_id || !!ev.sender_id);
+  // 群聊缺少 sender_id 时，NapCat 仍可能把 target 回显成发起者；按需求优先保证
+  // 「群友戳自己」显示正确，因此不再要求群事件必须带 sender_id。
+  const selfPoke = poker > 0 && poker !== selfId && rawTarget === poker;
   const pokeeIsBot = !selfPoke && (rawTarget === 0 || rawTarget === selfId || rawTarget === poker);
   return { poker, rawTarget, selfPoke, pokeeIsBot };
 }

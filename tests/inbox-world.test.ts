@@ -78,6 +78,13 @@ test('群聊自己戳自己显示戳了自己；戳 bot 开关默认关、开启
   assert.equal(passive.events[0].type, 'qq.poke');
   assert.match(passive.events[0].text, /23456 戳了自己一下（被戳者=发起者本人）/);
 
+  const passiveNoSender = fixture(t, 'passive');
+  await passiveNoSender.deliver({ post_type: 'notice', notice_type: 'notify', sub_type: 'poke',
+    self_id: 10001, group_id: 12345, user_id: 23456, target_id: 23456 });
+  assert.equal(passiveNoSender.events[0].type, 'qq.poke');
+  assert.match(passiveNoSender.events[0].text, /23456 戳了自己一下（被戳者=发起者本人）/);
+  assert.equal(passiveNoSender.events[0].meta.pokeSelf, true);
+
   const off = fixture(t, 'batch', { groupPokeWake: false });
   await off.deliver({ post_type: 'notice', notice_type: 'notify', sub_type: 'poke',
     self_id: 10001, group_id: 12345, user_id: 23456, sender_id: 23456, target_id: 10001 });
@@ -96,7 +103,7 @@ test('群聊自己戳自己显示戳了自己；戳 bot 开关默认关、开启
   assert.equal(on.world.inbox.summary().total, 0);
 });
 test('批量模式按同一套目标识别规则分流群戳', async t => {
-  for (const [target, sender, wakes] of [[23456, undefined, true], [undefined, undefined, true], [23456, 23456, false], [34567, 23456, false]] as const) {
+  for (const [target, sender, wakes] of [[23456, undefined, false], [undefined, undefined, true], [23456, 23456, false], [34567, 23456, false]] as const) {
     const f = fixture(t, 'batch', { groupPokeWake: true });
     await f.deliver(message(1));
     await f.deliver({ post_type: 'notice', notice_type: 'notify', sub_type: 'poke',
