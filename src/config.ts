@@ -11,8 +11,9 @@ import { voiceProviderIds } from './voice.ts';
  *  实现由 asrLocalEngine 决定（侧车 asr_sidecar.py 的 load_engine 分支），类型开放为 string，新增引擎无需改类型。
  *  默认 local + funasr（SenseVoiceSmall，中文更准，自动从 ModelScope 下载），后续可切 228MB 的 sherpa-onnx 版。 */
 export interface QQAsrConfig {
-  /** ASR 模式：off=关闭（仅 TTS 播报/单向，听不到对方）；local=本扩展自动拉起的本地侧车（默认 funasr）；cloud=远程 OpenAI 兼容端点。 */
-  mode: 'off' | 'cloud' | 'local';
+  /** ASR 模式：local=本扩展自动拉起的本地侧车（默认 funasr）；cloud=远程 OpenAI 兼容端点。
+   *  总开关是 voice.asr（「收语音转文字」）；off 仅为旧配置迁移保留。 */
+  mode: 'off' | 'local' | 'cloud';
   /** 本地 ASR 引擎：funasr（默认，SenseVoiceSmall，自动从 ModelScope 下载）；sherpaOnnx（228MB int8，省内存更快，后续接入）。
    *  类型开放为 string，新增引擎（vosk/fasterWhisper 等）只需在侧车 load_engine 加分支，无需改此处类型。 */
   localEngine: string;
@@ -59,9 +60,13 @@ export interface QQWorldConfig {
   token: string;
   /** 监听中的群（fat-fish 的 GROUP_WHITELIST / 内置的 activeGroupIds）；控制台以空格/逗号分隔字符串编辑。 */
   groups: string | number[];
+  /** 已加入监听目录但暂时取消监听的群；只在目录面板使用。 */
+  pausedGroups: string | number[];
   mentionOnlyGroups: string | number[];
   /** 监听中的私聊对方 QQ（activePrivatePeers）；同上，字符串或数组皆可。 */
   privates: string | number[];
+  /** 已加入监听目录但暂时取消监听的私聊 QQ。 */
+  pausedPrivates: string | number[];
   /** 私聊聚合窗口（ms），fat-fish PRIVATE_AGGREGATION_WINDOW。 */
   privateAggregationWindow: number;
   /** passive 保持自动投递；active 完全主动查收；hybrid 仅私聊/@自己/戳自己实时投递；batch 与 hybrid 分流相同，普通群消息进入每群独立上限的备份箱，满后固定延迟或未满沉默超时合并投递。 */
@@ -79,7 +84,11 @@ export interface QQWorldConfig {
   batchSilenceMinutes: number;
   /** 临时接管时长（分钟）：被 @/唤醒词（及开启的引用唤醒）叫醒后，整个群进入固定窗口；普通消息不续期。0=关闭，1–720，默认 0。 */
   followWindowMinutes: number;
-  /** hybrid 唤醒附带上下文条数：命中唤醒词时把该群最近这么多条消息附在事件里，0=不附带。batch 唤醒直接推完全部未读，不使用此项。默认 20。 */
+  /**
+   * @deprecated 当前 hybrid 普通消息不再带 delivery=batch，batch 唤醒又走全量未读分支，
+   * 该字段已取不到可用的唤醒前情；实际历史补全由 historyBackfillLimit 负责。
+   * 保留字段仅为兼容旧配置，后续版本删除。
+   */
   wakeContextMessages: number;
   /** 唤醒记录文件（JSONL）：谁在哪个群用什么词唤醒、追踪期间谁的消息被实时投递、何时解除。相对路径基于扩展数据目录；留空=不记录。 */
   wakeLogFile: string;
@@ -372,8 +381,10 @@ export const QQ_DEFAULTS: QQWorldConfig = {
   // 不会退化成「无鉴权监听」。正向连接留空表示不校验。
   token: '',
   groups: [],
+  pausedGroups: [],
   mentionOnlyGroups: [],
   privates: [],
+  pausedPrivates: [],
   privateAggregationWindow: 0,
   receiveMode: 'hybrid',
   triggerKeywords: [],
@@ -481,6 +492,7 @@ export const QQ_DEFAULTS: QQWorldConfig = {
     chancePerTick: 0.15,
     dailyQuota: 5,
     permission: 1,
+    permissionUins: '',
     imageMode: 'none',
     autoReplyComments: {
       pollEnabled: false,
@@ -621,7 +633,9 @@ export const QQ_CONFIG_GROUP: ConfigGroup = {
       'worlds.qqbot.replyMaxGapSec': { type: 'integer', title: '可引用原消息的最长间隔（秒）', 'x-hot': true, minimum: 0, description: '默认 600 秒。0 表示不限制时间，仍只使用本次运行保存的最近 2000 条本地快照。' },
       'worlds.qqbot.mentionOnlyGroups': { type: 'string', title: '仅接收点名提醒的群', 'x-hot': true, description: '填写普通监听名单外的群号。仅接收 @机器人、正文包含唤醒关键词或戳机器人的文字提醒，不授权发言。主动查收和暂停期间忽略。留空关闭。' },
       'worlds.qqbot.groups': { type: 'string', title: '监听群', 'x-hot': true, description: '监听的群号，用空格或逗号分隔；空=不监听任何群（白名单模式，与私聊一致）。改完即时生效，不用重启。' },
+      'worlds.qqbot.pausedGroups': { type: 'string', title: '暂停监听的群', 'x-hot': true, 'x-hidden': true, description: '已加入监听目录但暂时取消监听的群；由「连接与监听(新)」页维护。' } as any,
       'worlds.qqbot.privates': { type: 'string', title: '监听私聊', 'x-hot': true, description: '监听的私聊对方 QQ 号，用空格或逗号分隔。改完即时生效，不用重启。' },
+      'worlds.qqbot.pausedPrivates': { type: 'string', title: '暂停监听的私聊', 'x-hot': true, 'x-hidden': true, description: '已加入监听目录但暂时取消监听的私聊 QQ；由「连接与监听(新)」页维护。' } as any,
       'worlds.qqbot.receiveMode': {
         type: 'string', title: '消息接收模式', enum: ['hybrid', 'batch', 'active', 'passive'], 'x-hot': false,
         description: 'hybrid=混合（默认），私聊/@自己/戳自己实时投递，其余主动查收；batch=批量投递，分流规则同 hybrid，普通群消息先存每群独立上限的未读箱，满上限后固定延迟推送、未满则按沉默时间推送（@自己/私聊/戳自己/唤醒词仍实时，唤醒时一次推完全部积压；未读箱里已手动读过的不会重复投递；缓冲随未读箱保存，重启后继续计时）；active=主动查收，私聊、群聊、@、戳一戳和空间评论只存未读箱，不逐条唤醒；passive=被动投递，沿用原自动投递行为。主动模式同时暂停随机主动闲聊和空间自动发帖/回复；明确设置的闹钟仍生效。未读箱没有默认定时唤醒，可由 bot 通过 qq_inbox 预约一次查收提醒。改完重启扩展。',
@@ -643,9 +657,9 @@ export const QQ_CONFIG_GROUP: ConfigGroup = {
         description: '被 @、唤醒关键词（以及开启后的引用唤醒）叫醒之后，整个群进入临时模式：该群所有消息（不分发送者、不需 @）都直接实时投递，不进批量缓冲。窗口从唤醒投递成功时开始计时，固定这么多分钟；普通消息只享受窗口，不会顺延；到点自动解除，恢复普通批量/查收。注意是「会话级」接管，不是只跟叫醒你的那个人。沉默唤醒不会启动接管。0=关闭临时接管（叫醒后只投一条）。默认 0（关闭）。改完即时生效，接管状态只在内存、重启清零。',
       },
       'worlds.qqbot.wakeContextMessages': {
-        type: 'integer', title: '混合模式唤醒附带上下文条数', minimum: 0, maximum: 200, 'x-hot': true,
-        description: 'hybrid 模式专用：命中唤醒词时，把该群在叫醒你之前批量缓冲中最近的这么多条未读消息一并作为上下文附在事件里（只供模型参考，不逐条回复；投递成功后才从未读箱移除）。batch 模式下唤醒会直接推完全部未读，不使用本项。0=不附带。默认 20。改完即时生效。',
-      },
+        type: 'integer', title: '混合模式唤醒附带上下文条数（已废弃）', minimum: 0, maximum: 200, 'x-hot': true, 'x-hidden': true,
+        description: '已废弃：当前 hybrid 普通消息不再带 delivery=batch，batch 唤醒又直接推完全部未读，本项已取不到可用的唤醒前情；实际历史补全由 historyBackfillLimit（唤醒时附带更早历史）负责。字段保留仅为兼容旧配置，后续版本删除，不要再使用。默认 20。',
+      } as any,
       'worlds.qqbot.wakeLogFile': {
         type: 'string', title: '唤醒记录文件', 'x-hot': true,
         description: '唤醒与接管记录（JSONL，一行一条，可直接用记事本打开）：记录群号、投递类型和条数，不记录聊天正文或昵称。相对路径基于扩展数据目录（与 qqbot-inbox.json 同目录），也可填绝对路径，如 D:\\logs\\qq-wake.jsonl；留空=不记录。默认留空。改完即时生效。',
@@ -738,10 +752,11 @@ export const QQ_CONFIG_GROUP: ConfigGroup = {
       'worlds.qqbot.proactive.dailyQuota': { type: 'integer', title: '每日上限', minimum: 0, maximum: 200, 'x-hot': true, description: '每日主动消息条数上限（0=不限）。' },
       'worlds.qqbot.proactive.minGapMin': { type: 'integer', title: '群内发言后多久可主动冒泡（分钟）', minimum: 0, 'x-hot': true, description: '从机器人在该群最近一次成功发言算起。间隔内跳过该群，不唤醒模型、不占主动配额。0 表示关闭此限制。' },
       'worlds.qqbot.qzone.enabled': { type: 'boolean', title: 'QQ空间动态', 'x-hot': false, description: '开启后可在 QQ 空间发动态、自动冒泡、回复评论。需重启生效。' },
-      'worlds.qqbot.qzone.postReminderEnabled': { type: 'boolean', title: '提醒 bot 发说说', 'x-hot': true, description: '开启后按设定的间隔和概率提醒 bot 发空间动态。关闭后仍可手动发说说，评论回复由原设置控制。保存后立即生效。' },
-      'worlds.qqbot.qzone.publicFeedEnabled': { type: 'boolean', title: '允许 AI 浏览空友爱看', 'x-hot': true, description: '允许 AI 浏览空友爱看的推荐和评论，以及点赞、推和转发。关闭后仍可查看好友动态、发普通说说。保存后立即生效。' },
+      'worlds.qqbot.qzone.postReminderEnabled': { type: 'boolean', title: '提醒发说说', 'x-hot': true, description: '开启后按设定的间隔和概率提醒 bot 发空间动态。关闭后仍可手动发说说，评论回复由原设置控制。保存后立即生效。' },
+      'worlds.qqbot.qzone.publicFeedEnabled': { type: 'boolean', title: '允许浏览空友爱看', 'x-hot': true, description: '允许 AI 浏览空友爱看的推荐和评论，以及点赞、推和转发。关闭后仍可查看好友动态、发普通说说。保存后立即生效。' },
       'worlds.qqbot.qzone.dailyQuota': { type: 'integer', title: '每日自动动态上限', minimum: 0, maximum: 50, 'x-hot': true, description: '后台自动发动态的每日条数上限（0=不限）。' },
       'worlds.qqbot.qzone.permission': { type: 'integer', title: '动态可见权限', minimum: 1, maximum: 128, 'x-hot': true, description: 'ugc_right：1=公开（默认）/4=好友/16=指定人/64=仅自己/128=黑名单（值随 NapCat/SnowLuma 版本）。' },
+      'worlds.qqbot.qzone.permissionUins': { type: 'string', title: '指定人/黑名单 QQ 号', 'x-hot': true, description: '仅“指定人/黑名单”生效；多个 QQ 号用逗号、空格或换行分隔。' },
       'worlds.qqbot.qzone.imageMode': { type: 'string', title: '自动附图', enum: ['none', 'recent'], 'x-hot': true, description: '未指定 images 时生效：none=不附图，recent=使用最近 QQ 图片。显式 images 支持公开链接、base64 和库内图片/表情包标记（不支持任意本机路径）。' },
       'worlds.qqbot.qzone.autoReplyComments.pollEnabled': { type: 'boolean', title: '轮询自己空间的新评论', 'x-hot': false, description: '协议端不上报评论时使用。首次静默记录最近 5 条说说的一级评论，之后按接收模式处理。自动回复需另开，重启生效。' },
       'worlds.qqbot.qzone.autoReplyComments.pollIntervalSec': { type: 'integer', minimum: 60, maximum: 86400, title: '空间评论轮询间隔（秒）', 'x-hot': false, description: '默认 180 秒。重启生效。' },
@@ -840,7 +855,7 @@ export const QQ_PATCH_KEYS: string[] = [
     type: 'string', title: '实现方式', enum: voiceProviderIds(), 'x-hot': false,
     description: '语音供应商（实现方式）：下拉项由 voice.ts 注册的供应商动态生成。native=OneBot 原生 translate_record/tts（零依赖）；breeze=Breeze TTS（需基址、密钥变量和音色 ID）；custom=用配置页填写的模型网址+API Key 对接远程 OpenAI 兼容音频服务；local=本地/自建模型（免 API Key，慢推理可加超时，支持额外参数做声音克隆/设计，如 VoxCPM2 经 vLLM-Omni）；voxcpm=本地 VoxCPM2 TTS 服务（自有接口，音色用自然语言描述，免 API Key，收语音回退 native 识别）。新增供应商只需在 voice.ts 用 registerVoiceProvider 注册。',
   },
-  'worlds.qqbot.voice.asr': { type: 'boolean', title: '收语音转文字', 'x-hot': false, description: '开启后，用户发语音会被转成文字进入对话（文字更可靠、可检索）。' },
+  'worlds.qqbot.voice.asr': { type: 'boolean', title: '收语音转文字', 'x-hot': false, description: '收语音转文字总开关。关闭后不做 ASR；开启后按「语音识别（ASR）」里选的 local/cloud 转写。' },
   'worlds.qqbot.voice.tts': { type: 'boolean', title: '允许主模型发语音', 'x-hot': false, description: '开启后，主模型可在 qq_send 中将 voice 设为 true，把回复合成为语音；是否发语音由主模型结合上下文直接决定。' },
   'worlds.qqbot.voice.audioFallback': { type: 'boolean', title: 'ASR 失败回退音频', 'x-hot': false, description: 'ASR 取不到文字时，把音频作为 blob 丢给多模态模型听（需模型支持 audio/wav）。' },
   'worlds.qqbot.voice.voiceBaseUrl': { type: 'string', title: '语音模型网址', 'x-hot': false, description: 'Breeze 填 /text-to-speech 前的基址（含服务所需版本路径）。custom / local 填OpenAI 兼容音频端点基址。远程如 https://open.bigmodel.cn/api/paas/v4 或 https://api.openai.com/v1；本地如 http://localhost:8000/v1（VoxCPM2 经 vLLM-Omni）。ASR 走 {网址}/audio/transcriptions，TTS 走 {网址}/audio/speech。' },
@@ -867,15 +882,15 @@ export const QQ_ASR_GROUP: ConfigGroup = {
   schema: {
     type: 'object',
     title: '语音识别（ASR 共享）',
-    description: '语音收发（收语音）用同一套识别引擎，只在此处配置一次。默认 local + funasr（SenseVoiceSmall，中文更准，自动从 ModelScope 下载）；可切 228MB 的 sherpa-onnx 版（int8 量化，更省内存更快，已接入）——先在控制台「语音模型」面板点「下载」拉取模型，再切引擎。改完需重启生效。',
+    description: '语音收发（收语音）用同一套识别引擎，只在此处配置一次。总开关是「语音收发」里的「收语音转文字」；开启后按 local/cloud 转写。默认 local + funasr（SenseVoiceSmall，中文更准，自动从 ModelScope 下载）；可切 228MB 的 sherpa-onnx 版（int8 量化，更省内存更快，已接入）——先在控制台「语音收发」的语音识别区点「下载」拉取模型，再切引擎。改完需重启生效。',
     properties: {
     'worlds.qqbot.asr.mode': {
-      type: 'string', title: 'ASR 模式', enum: ['off', 'cloud', 'local'], 'x-hot': true,
-      description: "'off'=关闭实时听写（仅单向播报，听不到对方）；'cloud'=远程 OpenAI 兼容转写端点；'local'=本地侧车（默认 funasr，由扩展自动拉起）。",
+      type: 'string', title: 'ASR 模式', enum: ['local', 'cloud'], 'x-hot': true,
+      description: "'local'=本地侧车（默认 funasr，由扩展自动拉起）；'cloud'=远程 OpenAI 兼容转写端点。总开关见「语音收发」的「收语音转文字」；关闭后不再转写。",
     },
     'worlds.qqbot.asr.localEngine': {
       type: 'string', title: '本地 ASR 引擎', 'x-hot': true,
-      description: 'funasr（默认，SenseVoiceSmall，自动从 ModelScope 下载）；sherpaOnnx（228MB int8 量化版，省内存更快，已支持）。sherpaOnnx 需先在控制台「语音模型」面板点「下载」（从 ModelScope xiaowangge/sherpa-onnx-sense-voice-small 取 model_q8.onnx + tokens.txt），或手动在 asr.localModelPath 指向含二者的目录。新增引擎只需在侧车 load_engine 加分支，无需改此处类型。',
+      description: 'funasr（默认，SenseVoiceSmall，自动从 ModelScope 下载）；sherpaOnnx（228MB int8 量化版，省内存更快，已支持）。sherpaOnnx 需先在控制台「语音收发」的语音识别区点「下载」（从 ModelScope xiaowangge/sherpa-onnx-sense-voice-small 取 model_q8.onnx + tokens.txt），或手动在 asr.localModelPath 指向含二者的目录。新增引擎只需在侧车 load_engine 加分支，无需改此处类型。',
     },
     'worlds.qqbot.asr.localModelPath': {
       type: 'string', title: '本地模型路径', 'x-hot': true,
@@ -937,8 +952,10 @@ export function normalizeConfig(raw: QQConfigSection): QQWorldConfig {
     if (c[k] === undefined) c[k] = v;
   }
   c.groups = toIds(c.groups);
+  c.pausedGroups = toIds(c.pausedGroups);
   c.mentionOnlyGroups = toIds(c.mentionOnlyGroups);
   c.privates = toIds(c.privates);
+  c.pausedPrivates = toIds(c.pausedPrivates);
   if (typeof c.privateAggregationWindow !== 'number') c.privateAggregationWindow = QQ_DEFAULTS.privateAggregationWindow;
   c.triggerKeywords = (Array.isArray(c.triggerKeywords) ? c.triggerKeywords : String(c.triggerKeywords ?? '').split(/[,，\r\n]+/))
     .filter((s): s is string => typeof s === 'string').map(s => s.trim()).filter(Boolean).slice(0, 50);
@@ -1071,6 +1088,7 @@ export function normalizeConfig(raw: QQConfigSection): QQWorldConfig {
   if (typeof q.chancePerTick !== 'number') q.chancePerTick = QQ_DEFAULTS.qzone.chancePerTick;
   if (typeof q.dailyQuota !== 'number') q.dailyQuota = QQ_DEFAULTS.qzone.dailyQuota;
   if (typeof q.permission !== 'number') q.permission = QQ_DEFAULTS.qzone.permission;
+  if (typeof q.permissionUins !== 'string') q.permissionUins = '';
   if (q.imageMode !== 'none' && q.imageMode !== 'recent') q.imageMode = 'none' as const;
   if (!q.autoReplyComments || q.autoReplyComments === QQ_DEFAULTS.qzone.autoReplyComments) {
     q.autoReplyComments = { ...QQ_DEFAULTS.qzone.autoReplyComments };
@@ -1137,7 +1155,13 @@ export function normalizeConfig(raw: QQConfigSection): QQWorldConfig {
   const ac = c.asr = c.asr && typeof c.asr === 'object'
     ? Object.assign(c.asr, { ...QQ_DEFAULTS.asr, ...c.asr })
     : { ...QQ_DEFAULTS.asr };
-  if (!['off', 'cloud', 'local'].includes(ac.mode as string)) ac.mode = 'local';
+  const asrWasOff = ac.mode === 'off';
+  if (ac.mode !== 'cloud' && ac.mode !== 'local') ac.mode = 'local';
+  if (asrWasOff) {
+    // 旧版用 asr.mode=off 表示关闭；新模型把总开关统一到 voice.asr。
+    ac.mode = 'local';
+    vc.asr = false;
+  }
   if (typeof ac.localEngine !== 'string' || !ac.localEngine) ac.localEngine = 'funasr';
   if (typeof ac.localModelPath !== 'string') ac.localModelPath = '';
   if (typeof ac.localVenv !== 'string') ac.localVenv = '';

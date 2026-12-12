@@ -141,6 +141,9 @@ export class GroupReceiver {
             (i.kind === 'message' && !!i.delivery) || i.kind === 'notice')
             .filter(i => this.hooks.allowed(i.address, i.selfId) && this.inbox.has(i.id));
         } else if (kind === 'wake' || kind === 'idle') {
+          // @deprecated wakeContextMessages 已废弃：hybrid 普通消息不再标 delivery=batch，
+          // batch 唤醒又会走上面的全量未读分支，此处的 batch 前情通常为空。
+          // 保留分支仅为兼容旧未读箱；后续应连同配置字段一起删除。
           if (c.wakeContextMessages > 0) {
             const count = Math.min(c.wakeContextMessages, limit - page.length);
             if (count > 0) {

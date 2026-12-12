@@ -479,9 +479,9 @@ export class QQWorld implements World {
       30_000,
     );
 
-    // 本地 ASR 侧车作为「共享服务」预热：voice 收语音识别用同一个侧车，
-    // 拉起条件只看 asr.mode==='local'（不再依赖 call.enabled）。异步预热，不阻塞启动。
-    if (this.config.asr.mode === 'local') {
+    // 本地 ASR 侧车作为「共享服务」预热：只有收语音转文字开启且选 local 时才需要。
+    // 异步预热，不阻塞启动。
+    if (this.config.voice.enabled && this.config.voice.asr && this.config.asr.mode === 'local') {
       void this.ensureAsrSidecarAndReady()
         .then((url) => { if (url) this.log.info('[asr-sidecar] 共享侧车已就绪', { url }); })
         .catch((e) => this.log.warn('[asr-sidecar] 预热失败（首次使用时将重试）', { err: String(e) }));
@@ -662,7 +662,8 @@ export class QQWorld implements World {
       voiceTimeout: (typeof v.voiceTimeout === 'number' && v.voiceTimeout > 0 ? v.voiceTimeout : 120) * 1000,
       voiceExtraTts: parseJsonObject(v.voiceExtraTts),
       // ASR 统一走顶层 asr.* 共享配置（语音收发与语音通话共用同一引擎）：
-      // local 走本扩展自动拉起的本地侧车 /asr；cloud 走 asr.cloudUrl；off 则无（仅 TTS 播报/单向）。
+      // local 走本扩展自动拉起的本地侧车 /asr；cloud 走 asr.cloudUrl。
+      // 总开关是 voice.asr（收语音转文字）；关闭时不转写。
       transcribeUrl: (() => {
         const a = this.config.asr;
         if (a.mode === 'local') return `http://127.0.0.1:${this.asrHostPort().port}/asr`;
@@ -1558,9 +1559,9 @@ export class QQWorld implements World {
     if (kind === 'group') {
       // 群监听为白名单模式：只有在 groups 里显式配置的群才监听；
       // 不配置（空）则不监听任何群，与私聊监听行为一致。
-      return toIds(this.config.groups).includes(id);
+      return toIds(this.config.groups).includes(id) && !toIds(this.config.pausedGroups).includes(id);
     }
-    return toIds(this.config.privates).includes(id);
+    return toIds(this.config.privates).includes(id) && !toIds(this.config.pausedPrivates).includes(id);
   }
 
   /** 正文/附件随工具回执返回，事件只归档，不进入唤醒队列。 */
@@ -1908,7 +1909,7 @@ export class QQWorld implements World {
             asText = true;
           }
         }
-        if (!asText && url && (this.config.voice.enabled ? this.config.voice.audioFallback : true)) {
+        if (!asText && url && this.config.voice.enabled && this.config.voice.asr && this.config.voice.audioFallback) {
           const wav = await this.decodeVoice(url);
           if (wav) blobs.push({ bytes: wav, mime: 'audio/wav', name: 'qq-voice', fallbackText: '[语音]' });
         }
@@ -2291,7 +2292,7 @@ export class QQWorld implements World {
       segmentSec: this.config.vision.videoSegmentSec,
       maxFrames: this.config.vision.videoMaxFrames,
       maxSegments: this.config.vision.videoMaxSegments,
-      audio: this.config.vision.videoAudioEnabled && this.config.asr.mode !== 'off',
+      audio: this.config.vision.videoAudioEnabled && this.config.voice.enabled && this.config.voice.asr,
     }, forwardLabel ? 'error' : 'follow');
     if (!result) {
       this.log.warn('收到视频但下载或保存失败');
@@ -4567,7 +4568,7 @@ export class QQWorld implements World {
       { id: 'routine', title: '作息功能', description: '按真实时间切换睡眠/午休/活跃状态，到点播报。', group: 'world:qqbot', prefix: 'worlds.qqbot.routine.', topOnly: false },
       { id: 'reminder', title: '到点提醒', description: '记下的定时提醒到点自动发到对应会话。', group: 'world:qqbot', prefix: 'worlds.qqbot.reminder.', topOnly: false },
       { id: 'admin', title: '群管理员', description: '群管理员能力：撤回/@全体/通知/审核进群/头衔/禁言/踢人。', group: 'world:qqbot', prefix: 'worlds.qqbot.admin.', topOnly: false },
-      { id: 'voice', title: '语音收发', description: '对方说话转文字、AI 回复转语音。可整体开关，运行时状态见上方。', group: 'world:qqbot-voice', prefix: '', topOnly: false, status: 'getVoiceState' },
+      { id: 'voice', title: '语音收发', description: '对方说话转文字、AI 回复转语音；含 ASR 引擎与模型下载。', group: 'world:qqbot-voice', prefix: '', topOnly: false, status: 'getVoiceState' },
       { id: 'asr', title: '语音模型', description: 'ASR 引擎与模型下载：sherpa-onnx int8 量化版约 228MB，省内存更快。', group: 'world:qqbot-asr', prefix: '', topOnly: false, status: 'getAsrModelState', extra: 'asr' },
     ];
     const activeModulePanels = modulePanels;
@@ -4575,13 +4576,23 @@ export class QQWorld implements World {
       id: m.id,
       title: m.title,
       description: m.description,
-      getMethods: ['config', ...(m.id === 'general' ? ['restartConnection', 'getReverseToken'] : []), ...(m.status ? [m.status] : []), ...(m.extra === 'asr' ? ['downloadAsrModel'] : [])],
+      getMethods: [
+        'config',
+        ...(m.id === 'general' ? ['restartConnection', 'getReverseToken'] : []),
+        ...(m.status ? [m.status] : []),
+        ...(m.id === 'voice' ? ['getAsrModelState', 'downloadAsrModel'] : []),
+        ...(m.extra === 'asr' ? ['downloadAsrModel'] : []),
+      ],
     });
     // 面板顺序：连接与监听排第一（装完扩展第一件事就是配连接与监听），监听名单排第二，
     // 其余模块与「实时事件」保持原有相对顺序。
     const panels: WorldPanelDecl[] = [
       ...activeModulePanels.filter((m) => m.id === 'general').map(toPanelDecl),
       { id: 'roster', title: '监听名单', description: '当前监听的群与私聊及未读情况。', getMethods: ['getRoster'] },
+      { id: 'listen', title: '连接与监听(新)', description: '按好友/群查看并切换监听；未连接 OneBot 时显示空态。', getMethods: ['getListenOverview', 'config', 'restartConnection', 'getReverseToken'] },
+      { id: 'delivery', title: '接收与发送(新)', description: '选择消息投递模式，并按模式编辑专属设置与共通项。', getMethods: ['config'] },
+      { id: 'sense', title: '感知与行动', description: '表情收发、自动拆句、视觉、主动说话、语音收发、群管理员、QQ空间、作息与到点提醒的概览入口。' },
+      { id: 'records', title: '事件与记录', description: 'QQ 消息与通知的实时事件流。', getMethods: ['getWakeLogPath'] },
       ...activeModulePanels.filter((m) => m.id !== 'general').map(toPanelDecl),
       { id: 'events', title: '实时事件', description: 'QQ 消息与通知的实时流。' },
     ];
@@ -4750,6 +4761,22 @@ export class QQWorld implements World {
     return cur;
   }
 
+  private getWakeLogPath(): { configured: string; path: string; exists: boolean; size: number } {
+    const configured = (this.config.wakeLogFile || '').trim();
+    if (!configured) return { configured: '', path: '', exists: false, size: 0 };
+    const path = isAbsolute(configured) ? configured : join(this.dataDir || this.packageDir, configured);
+    let exists = false;
+    let size = 0;
+    try {
+      const st = statSync(path);
+      exists = true;
+      size = st.isFile() ? st.size : 0;
+    } catch {
+      // 文件还没生成：路径仍返回给控制台复制。
+    }
+    return { configured, path, exists, size };
+  }
+
   /** 通用：返回某配置组的 schema 字段（按前缀/层级过滤）+ 当前值，供控制台动态渲染可编辑表单。 */
   private async getConfigSchema(groupId: string, keyPrefix: string, topOnly: boolean): Promise<unknown> {
     const grp = this.configGroupById(groupId);
@@ -4758,6 +4785,7 @@ export class QQWorld implements World {
     const out: Array<{ key: string; type: string; title: string; description?: string; enum?: string[]; minimum?: number; maximum?: number; xHot: boolean }> = [];
     const values: Record<string, unknown> = {};
     for (const [key, def] of Object.entries(props) as Array<[string, any]>) {
+      if (def['x-hidden'] === true) continue;
       if (keyPrefix === '@patch' ? !QQ_PATCH_KEYS.some(k => key === `worlds.qqbot.${k}`) : keyPrefix && !key.startsWith(keyPrefix)) continue;
       if (topOnly) {
         const depth = key.replace(/^worlds\.qqbot\./, '').split('.').length;
@@ -4783,6 +4811,44 @@ export class QQWorld implements World {
     if (method === 'restartConnection') return this.restartConnection();
     // 反向连接自动生成的 token 要展示给用户（他得拿去填 NapCat），仅回显当前生效值。
     if (method === 'getReverseToken') return this.reverseTokenForPanel;
+    if (panel === 'listen' && method === 'getListenOverview') {
+      const groupIds = toIds(this.config.groups);
+      const privateIds = toIds(this.config.privates);
+      // 只返回已加入监听目录的号码；名称能解析就显示，解析不到就明确标注。
+      // 不把好友/群全量列表带进页面，避免“看起来全都在监听”。
+      const pausedGroupIds = toIds(this.config.pausedGroups);
+      const pausedPrivateIds = toIds(this.config.pausedPrivates);
+      const mentionGroupIds = [...new Set(toIds(this.config.mentionOnlyGroups))].sort((a, b) => a - b);
+      const groups = [...new Set(groupIds)]
+        .sort((a, b) => a - b)
+        .map((id) => ({
+          id,
+          name: this.identity?.groups.get(id) ?? '（群列表未返回）',
+          listening: !pausedGroupIds.includes(id),
+        }));
+      const mentionGroups = mentionGroupIds.map((id) => ({
+        id,
+        name: this.identity?.groups.get(id) ?? '（群列表未返回）',
+      }));
+      const friends = [...new Set(privateIds)]
+        .sort((a, b) => a - b)
+        .map((id) => {
+          const f = this.identity?.friends.get(id);
+          return {
+            id,
+            nickname: f?.nickname || f?.remark || '（好友列表未返回）',
+            listening: !pausedPrivateIds.includes(id),
+          };
+        });
+      return {
+        connected: this.connected,
+        selfId: this.identity?.selfId ?? null,
+        mode: this.config.mode,
+        groups,
+        mentionGroups,
+        friends,
+      };
+    }
     if (panel === 'roster' && method === 'getRoster') {
       const list = [...this.convs.values()].map((c) => ({
         address: c.address,
@@ -4794,12 +4860,17 @@ export class QQWorld implements World {
       }));
       return { selfId: this.identity?.selfId ?? null, mode: this.config.mode, groups: toIds(this.config.groups), privates: toIds(this.config.privates), convs: list };
     }
+    if (panel === 'records' && method === 'getWakeLogPath') {
+      return this.getWakeLogPath();
+    }
     if (panel === 'asr') {
       if (method === 'getAsrModelState') return this.getAsrModelState();
       if (method === 'downloadAsrModel') return this.downloadAsrModel();
     }
     if (panel === 'voice') {
       if (method === 'getVoiceState') return this.getVoiceState();
+      if (method === 'getAsrModelState') return this.getAsrModelState();
+      if (method === 'downloadAsrModel') return this.downloadAsrModel();
     }
     if (method === 'config') {
       const groupId = typeof args[0] === 'string' ? args[0] : '';
@@ -4811,7 +4882,7 @@ export class QQWorld implements World {
   }
 
   private stream(panel: string, socket: WorldStreamSocket): void {
-    if (panel !== 'events') {
+    if (panel !== 'events' && panel !== 'records') {
       socket.close('no such stream');
       return;
     }
@@ -4820,8 +4891,9 @@ export class QQWorld implements World {
     // 先回放最近 20 条
     if (this.host) {
       const qq = this.host.store.range({ source: SOURCE, limit: 20 });
-      const recent = qq.sort((a, b) => a.cursor - b.cursor).reverse().slice(0, 20);
-      for (const e of recent) socket.send(JSON.stringify({ ts: e.ts, type: e.type, senderKey: e.senderKey, text: e.text }));
+      const recent = qq.sort((a, b) => a.cursor - b.cursor);
+      if (panel !== 'records') recent.reverse();
+      for (const e of recent.slice(0, 20)) socket.send(JSON.stringify({ ts: e.ts, type: e.type, senderKey: e.senderKey, text: e.text }));
     }
   }
 

@@ -15,7 +15,7 @@
 
 - `receiveMode=batch`：普通群消息进入每群独立的未读上限（`batchMaxMessages`，默认 20，满后丢最旧），达到上限后固定等待 `batchFullDelayMinutes`（最低 7，默认 7）推送一次；未满时最后一条消息后静默 `batchSilenceMinutes`（默认 30）推送一次。私聊、@、唤醒关键词及启用的引用唤醒继续提前处理；batch 下唤醒会一次推完当前全部积压（含 notice）并取消后台计时。缓冲随未读箱保存，正常重启后继续；仅在宿主确认成功后标记已读，失败 5 秒后重试。原有未读箱容量与保存期限仍适用。
 - `followWindowMinutes`：被 @ 或唤醒关键词叫醒后，整个群进入固定时长的实时接管；窗口内所有发送者的消息都实时投递，但普通消息不会续期，到点自动解除。0（默认）关闭。`wakeDebounceSeconds` 按发送者等待下一句，0（默认）关闭，达到 `wakeDebounceMaxMessages` 条则结束等待。图片、文件、视频与转发会逐条处理后合并，保留原发送者和消息编号。原有 `inputMinIntervalSec` 继续限制投递间隔。
-- `wakeContextMessages` 控制 hybrid 唤醒时一起投递的批量未读前情（默认 20）；batch 唤醒直接推完全部未读，不使用此项。`historyBackfillLimit` 继续控制此前群聊片段。原 `batchWindowMinutes`、`idleWakeMinutes` 已废弃，不再参与 batch 投递；临时接管和群活动时间在重启后清零。
+- `wakeContextMessages` 已废弃：当前 hybrid 普通消息不再带 `delivery=batch`，batch 唤醒又会直接推完全部未读，该字段已取不到可用的唤醒前情；实际由 `historyBackfillLimit` 控制此前群聊片段。字段保留仅为兼容旧配置，**请作者在后续版本删除**。原 `batchWindowMinutes`、`idleWakeMinutes` 也已废弃，不再参与 batch 投递；临时接管和群活动时间在重启后清零。
 - `triggerKeywords` 沿用现有关键词配置；兼容读取社区版的 `wakeWords`。可选 `wakeLogFile` 记录时间、群号、投递类型和条数，默认留空，不写入聊天正文。
 - 「私聊始终直投」（`alwaysDirectPrivate`）默认关闭；开启后监听的私聊消息、通知和实时窗口内的私聊补收直接投递，过旧的补收仍只入箱。群聊里戳 bot 可用 `groupPokeWake`（默认关）按 @ 逻辑唤醒；群成员加入/退出可用 `directMemberEvents`（默认关）直接投递。戳一戳若发起者与被戳者相同，统一显示“戳了自己一下”；群聊缺少 `sender_id` 时也按此处理，兼容 NapCat。
 - `stickerPoolDir` 指向本地目录，一级子目录作为分类；空目录会创建默认分类和说明。`[表情]` 全池随机，`[表情:开心]` 按分类抽取。概率由 `stickerPoolChance` 控制；允许单发时，只有一个标记会必定发送一张图片，不受概率影响。池为空、标记被删后没有正文或发送失败时会明确返回失败。`\\[表情:开心]` 可展示字面标记，原有 `[表情14]`、`[表情包:文件名]` 不变。
