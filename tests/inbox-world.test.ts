@@ -238,14 +238,14 @@ test('长文本合并转发保留引用和尾部 @，不支持时回退且正文
   assert.equal(messages.filter(x=>x.type==='text').map(x=>x.data.text).join(''),'第一句。第二句。');
 });
 test('新面板字段可编辑，唤醒提示与接收模式一致',async t=>{
-  const f=fixture(t,'batch');const panel=await f.world.invoke('patch','config',['world:qqbot','@patch',false]);
+  const f=fixture(t,'batch');const panel=await f.world.invoke('delivery','config',['world:qqbot','',false]);
   assert.ok(panel.properties.some((p:any)=>p.key==='worlds.qqbot.batchMaxMessages'));
   assert.ok(panel.properties.some((p:any)=>p.key==='worlds.qqbot.batchFullDelayMinutes'));
   assert.ok(panel.properties.some((p:any)=>p.key==='worlds.qqbot.batchSilenceMinutes'));
   assert.ok(panel.properties.some((p:any)=>p.key==='worlds.qqbot.triggerKeywords'));
   assert.ok(panel.properties.some((p:any)=>p.key==='worlds.qqbot.groupPokeWake'));
   assert.ok(panel.properties.some((p:any)=>p.key==='worlds.qqbot.directMemberEvents'));
-  assert.ok(!panel.properties.some((p:any)=>p.key==='worlds.qqbot.wsUrl'));
+  assert.deepEqual(f.world.webUi().panels.map((p:any) => p.id), ['listen', 'delivery', 'sense', 'records']);
   assert.match(f.world.envPromptVars()['qq.receiveMode'],/批量模式/);
 });
 

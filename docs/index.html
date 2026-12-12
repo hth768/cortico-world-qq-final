@@ -577,7 +577,7 @@
             <p>再点<strong>「+ WS 反向客户端」</strong>。这里最容易卡住的地方是：</p>
             <ul class="do">
               <li><strong>服务端 WebSocket URL</strong> 的输入框<strong>是空的</strong>（虽然它下面给了默认地址的提示），需要你手动粘贴进去 ——<br><code>ws://127.0.0.1:&lt;桌宠面板上的反向监听端口&gt;/onebot/v11/ws</code><br>⚠️ <strong>结尾的 <code>/ws</code> 不能少</strong>，桌宠的路径默认就是 <code>/onebot/v11/ws</code>。</li>
-              <li><strong>鉴权 Token</strong>：填桌宠生成的那串（见第 13 步「连接与监听」页面顶部）。这个弹窗里的提示写着「外部应用通过查询参数在 Authorization Header / URL Query 传参」——桌宠两种都收。</li>
+              <li><strong>鉴权 Token</strong>：填桌宠生成的那串（见第 13 步「连接与监听」里的「查看当前反向连接 Token」）。这个弹窗里的提示写着「外部应用通过查询参数在 Authorization Header / URL Query 传参」——桌宠两种都收。</li>
               <li>其余项（连接名称、消息上报模式、连接角色、心跳间隔、重连间隔）保持默认，然后同样点右下角的<strong>「保存连接」</strong>。</li>
             </ul>
             <figure class="shot"><img src="img/step-17.png" alt="编辑 WS 反向客户端弹窗，红框标出服务端 WebSocket URL 与鉴权 Token" loading="lazy"></figure>
@@ -681,12 +681,12 @@
           <div class="rail"><span class="dot">13</span></div>
           <div class="step-body">
             <h3>配置连接（默认反向，Token 要填到 NapCat）</h3>
-            <p>点左侧<strong>「QQ 群聊」</strong>进入面板，默认停在<strong>「连接与监听」</strong>这一页。按下图红框核对三处：</p>
-            <figure class="shot"><img src="img/step-13.png" alt="连接与监听页：保持 reverse、监听地址保持 127.0.0.1、复制顶部的反向连接 Token" loading="lazy"></figure>
+            <p>点左侧<strong>「QQ 群聊」</strong>进入面板，默认停在<strong>「连接与监听」</strong>这一页。按下面的说明核对连接参数。图中是旧版界面，供对照参数名称。</p>
+            <figure class="shot"><img src="img/step-13.png" alt="连接与监听页：保持 reverse、监听地址保持 127.0.0.1、查看当前反向连接 Token" loading="lazy"></figure>
             <ul class="do">
               <li><strong>连接模式</strong>保持 <code>reverse</code>（反向），这是默认值，不用改。</li>
               <li><strong>反向监听端口</strong>要和协议端里<strong>「设置反向客户端」</strong>填的端口一致（<strong>照抄桌宠面板上显示的值</strong>，出厂默认 <code>8080</code>）；<strong>反向监听路径</strong>默认 <code>/onebot/v11/ws</code>，也要和协议端一致。</li>
-              <li><strong>OneBot Token</strong>：反向连接<strong>必须填 Token</strong>。把桌宠生成的那串填到<strong>反向客户端弹窗的「鉴权 Token」</strong>里，两边必须一字不差，然后<strong>点「保存连接」</strong>。</li>
+              <li><strong>OneBot Token</strong>：反向连接<strong>必须填 Token</strong>。点「查看当前反向连接 Token」并复制，填到<strong>反向客户端弹窗的「鉴权 Token」</strong>里，两边必须一字不差，然后<strong>点「保存连接」</strong>。</li>
             </ul>
             <div class="callout warn"><span class="ico">⚠</span><div><strong>（别忘了点「保存连接」）</strong>弹窗里填完 Token 直接关掉<strong>不会生效</strong>，必须点「保存连接」按钮。填完不保存 → 协议端不会重连 → 桌宠就会一直显示「未连接」，尽管 Token 明明填对了。</div></div>
             <div class="callout tip">
@@ -700,11 +700,11 @@
           <div class="rail"><span class="dot">14</span></div>
           <div class="step-body">
             <h3>设置监听名单</h3>
-            <p>桌宠默认<strong>不监听任何群聊或私聊</strong>。想让她管哪些会话，就把群号、私聊的 QQ 号填进<strong>「监听群」</strong>和<strong>「监听私聊」</strong>——用空格或逗号分隔。</p>
-            <figure class="shot"><img src="img/step-14.png" alt="监听名单页：监听群与监听私聊" loading="lazy"></figure>
+            <p>桌宠默认<strong>不监听任何群聊或私聊</strong>。进入「连接与监听」添加群或私聊。要一次替换多个号码，请展开「批量编辑监听名单」，用空格或逗号分隔。</p>
+            <figure class="shot"><img src="img/step-14.png" alt="旧版监听名单页：监听群与监听私聊" loading="lazy"><figcaption>图中的两个名单现已移到「连接与监听」。</figcaption></figure>
             <div class="callout ok">
               <span class="ico">&#9989;</span>
-              <div>改完<strong>点一下别处</strong>（输入框失去焦点）就自动保存，会提示「已保存 ✓ 即时生效」，不用再点按钮。<strong>想取消监听就把框清空</strong>——清空后读回来是空的，不会出现多余的号码。</div>
+              <div>编辑完成后点「保存两个名单」即生效。要清空某一类名单，留空对应输入框再保存。</div>
             </div>
             <p style="margin-top:18px">填完就可以试了：<strong>给桌宠的 QQ 发一条私聊</strong>，她应该会回复你。如果监听了群消息，她可能也会自动回群里的消息。</p>
           </div>

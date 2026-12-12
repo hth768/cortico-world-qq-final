@@ -17,25 +17,6 @@ function guideBlock(text) {
   el.textContent = text;
   return el;
 }
-function reminderGuide() {
-  return guideBlock(REMINDER_GUIDE_TEXT);
-}
-var MODULES = [
-  { id: "patch", title: "\u63A5\u6536\u4E0E\u53D1\u9001\u7B56\u7565", desc: "\u914D\u7F6E\u9879\u6C47\u603B\uFF1A\u6279\u91CF\u6295\u9012\u3001\u5524\u9192\u8BCD\u4E0E\u4E34\u65F6\u63A5\u7BA1\u3001\u9632\u6296\u3001\u62C6\u53E5\u4E0E\u53D1\u9001\u95F4\u9694\u3001\u8868\u60C5\u6C60\u3002\u539F\u9762\u677F\u91CC\u4E5F\u80FD\u6539\uFF0C\u8FD9\u91CC\u662F\u96C6\u4E2D\u89C6\u56FE\u3002", group: "world:qqbot", prefix: "@patch", topOnly: false },
-  { id: "time", title: "\u65F6\u95F4", desc: "\u5F53\u524D\u65F6\u95F4\u7684\u65F6\u533A\u4E0E\u663E\u793A\u7CBE\u5EA6\u3002", group: "world:qqbot", prefix: "worlds.qqbot.time", topOnly: false },
-  { id: "general", title: "\u8FDE\u63A5\u4E0E\u76D1\u542C", desc: "OneBot \u8FDE\u63A5\u53C2\u6570\u4E0E\u76D1\u542C\u540D\u5355\uFF1B\u8FDE\u63A5\u7C7B\u6539\u52A8\u9700\u91CD\u542F\u751F\u6548\u3002", group: "world:qqbot", prefix: "", topOnly: true },
-  { id: "vision", title: "\u89C6\u89C9", desc: "\u8F85\u52A9\u89C6\u89C9\uFF08VLM\uFF09\uFF1A\u63A5\u6536\u56FE\u7247\u65F6\u7528\u89C6\u89C9\u6A21\u578B\u7406\u89E3\u3002", group: "world:qqbot", prefix: "worlds.qqbot.vision.", topOnly: false },
-  { id: "sticker", title: "\u8868\u60C5\u5305", desc: "\u81EA\u52A8\u6536\u85CF\u8868\u60C5\u5305\uFF1A\u4E0B\u8F7D\u6D88\u606F\u91CC\u7684\u56FE\u7247\u5E76\u6807\u6CE8\u60C5\u611F/\u7528\u5904\u3002", group: "world:qqbot", prefix: "worlds.qqbot.sticker.", topOnly: false },
-  { id: "proactive", title: "\u4E3B\u52A8\u8BF4\u8BDD", desc: "\u540E\u53F0\u6309\u72B6\u6001\u673A\u5411\u76D1\u542C\u4F1A\u8BDD\u4E3B\u52A8\u5192\u6CE1\u95F2\u804A\u3002", group: "world:qqbot", prefix: "worlds.qqbot.proactive.", topOnly: false },
-  { id: "qzone", title: "QQ\u7A7A\u95F4", desc: "QQ \u7A7A\u95F4\u52A8\u6001\u53D1\u5E03\u3001\u81EA\u52A8\u5192\u6CE1\u4E0E\u8BC4\u8BBA\u56DE\u590D\u3002", group: "world:qqbot", prefix: "worlds.qqbot.qzone.", topOnly: false },
-  { id: "group-speak", title: "\u7FA4\u804A\u9650\u901F", desc: "\u9650\u5236\u6BCF\u4E2A\u7FA4\u5355\u4F4D\u7A97\u53E3\u5185 bot \u53D1\u51FA\u7684\u6D88\u606F\u603B\u91CF\u3002", group: "world:qqbot", prefix: "worlds.qqbot.groupSpeak.", topOnly: false },
-  { id: "anti-loop", title: "\u9632\u5237/\u8BDD\u9898\u7ED3\u675F", desc: "\u7EDF\u8BA1\u8FDE\u7EED\u53D1\u8A00\u4E0E\u9759\u9ED8\u65F6\u957F\uFF0C\u8D85\u9650\u81EA\u52A8\u6536\u5C3E\u3002", group: "world:qqbot", prefix: "worlds.qqbot.antiLoop.", topOnly: false },
-  { id: "routine", title: "\u4F5C\u606F\u529F\u80FD", desc: "\u7761\u7720/\u5348\u4F11/\u6D3B\u8DC3\u4F5C\u606F\uFF0C\u5230\u70B9\u64AD\u62A5\u3002", group: "world:qqbot", prefix: "worlds.qqbot.routine.", topOnly: false },
-  { id: "reminder", title: "\u5230\u70B9\u63D0\u9192", desc: "\u5B9A\u65F6\u63D0\u9192\u5230\u70B9\u81EA\u52A8\u53D1\u5230\u5BF9\u5E94\u4F1A\u8BDD\u3002", group: "world:qqbot", prefix: "worlds.qqbot.reminder.", topOnly: false },
-  { id: "admin", title: "\u7FA4\u7BA1\u7406\u5458", desc: "\u64A4\u56DE/@\u5168\u4F53/\u901A\u77E5/\u5BA1\u6838\u8FDB\u7FA4/\u5934\u8854/\u7981\u8A00/\u8E22\u4EBA\u3002", group: "world:qqbot", prefix: "worlds.qqbot.admin.", topOnly: false },
-  { id: "voice", title: "\u8BED\u97F3\u6536\u53D1", desc: "\u5BF9\u65B9\u8BF4\u8BDD\u8F6C\u6587\u5B57\u3001AI \u56DE\u590D\u8F6C\u8BED\u97F3\uFF1B\u542B ASR \u5F15\u64CE\u4E0E\u6A21\u578B\u4E0B\u8F7D\u3002", group: "world:qqbot-voice", prefix: "", topOnly: false, status: "getVoiceState" },
-  { id: "asr", title: "\u8BED\u97F3\u6A21\u578B", desc: "ASR \u5F15\u64CE\u4E0E\u6A21\u578B\u4E0B\u8F7D\uFF1Asherpa-onnx int8 \u91CF\u5316\u7248\u7EA6 228MB\u3002", group: "world:qqbot-asr", prefix: "", topOnly: false, status: "getAsrModelState", extra: "asr" }
-];
 function isLongText(key, def) {
   if (def.type !== "string") return false;
   if (key.endsWith(".triggerKeywords")) return true;
@@ -68,9 +49,6 @@ function infoBadge(text) {
 }
 function statusText(st) {
   return Object.entries(st).map(([k, v]) => `${k}: ${fmtVal(v)}`).join("\n");
-}
-function loadSchema(ctx, m) {
-  return ctx.invoke("config", [m.group, m.prefix, m.topOnly]).catch(() => null);
 }
 function renderField(ctx, def, value, commit, opts) {
   const ui = ctx.ui;
@@ -109,7 +87,7 @@ function renderField(ctx, def, value, commit, opts) {
       onChange: (v) => commit(num(v)),
       onCommit: (v) => commit(num(v))
     });
-  } else if (opts?.multiline || isLongText(def.key, def)) {
+  } else if ((opts?.multiline || isLongText(def.key, def)) && !/(?:secret|key|token|password)$/i.test(def.key)) {
     control = ui.textarea({
       value: value == null ? "" : String(value),
       rows: opts?.rows ?? (opts?.multiline ? 1 : 4),
@@ -142,317 +120,6 @@ function renderField(ctx, def, value, commit, opts) {
   }
   return wrap;
 }
-function makePanel(m) {
-  return {
-    mount(ctx) {
-      const ui = ctx.ui;
-      const toast = (msg) => {
-        try {
-          ui.toast(msg);
-        } catch {
-        }
-      };
-      const sheet = ui.sheet({ title: m.title, desc: m.desc });
-      const formWrap = document.createElement("div");
-      const renderForm = (s) => {
-        formWrap.replaceChildren();
-        if (!s.properties.length) {
-          const empty = document.createElement("div");
-          empty.style.opacity = "0.6";
-          empty.textContent = "\u8BE5\u6A21\u5757\u6682\u65E0\u53EF\u914D\u7F6E\u9879\u3002";
-          formWrap.appendChild(empty);
-          return;
-        }
-        const head = document.createElement("div");
-        head.style.fontWeight = "700";
-        head.style.margin = "4px 0 8px";
-        head.textContent = "\u914D\u7F6E\u9879";
-        formWrap.appendChild(head);
-        for (const def of s.properties) {
-          formWrap.appendChild(renderField(ctx, def, s.values[def.key], (v) => {
-            const value = def.key === "worlds.qqbot.voice.voiceApiKeySecret" && typeof v === "string" ? v.trim() : v;
-            void ctx.setConfig(m.group, { [def.key]: value }).then(() => toast("\u5DF2\u4FDD\u5B58\uFF1A" + def.key.split(".").pop())).catch((e) => toast("\u4FDD\u5B58\u5931\u8D25\uFF1A" + (e instanceof Error ? e.message : String(e))));
-          }));
-          if (m.id === "reminder" && def.key === "worlds.qqbot.reminder.enabled") {
-            formWrap.appendChild(reminderGuide());
-          }
-        }
-      };
-      if (m.status) {
-        const statusBox = document.createElement("div");
-        statusBox.style.whiteSpace = "pre-wrap";
-        statusBox.style.fontFamily = "ui-monospace, monospace";
-        statusBox.style.fontSize = "12px";
-        statusBox.style.background = "rgba(127,127,127,0.12)";
-        statusBox.style.borderRadius = "6px";
-        statusBox.style.padding = "8px 10px";
-        statusBox.style.marginBottom = "10px";
-        const refresh = ui.button("\u5237\u65B0\u72B6\u6001", {
-          onClick: () => {
-            void ctx.invoke(m.status, []).then(
-              (st) => {
-                statusBox.textContent = statusText(st);
-              },
-              (e) => {
-                statusBox.textContent = "\u72B6\u6001\u8BFB\u53D6\u5931\u8D25\uFF1A" + (e instanceof Error ? e.message : String(e));
-              }
-            );
-          }
-        });
-        sheet.body.appendChild(refresh);
-        sheet.body.appendChild(statusBox);
-        void ctx.invoke(m.status, []).then(
-          (st) => {
-            statusBox.textContent = statusText(st);
-          },
-          () => {
-            statusBox.textContent = "\u72B6\u6001\u8BFB\u53D6\u5931\u8D25";
-          }
-        );
-      }
-      if (m.id === "general") {
-        const bar = ui.rowbar();
-        const link = document.createElement("a");
-        link.href = TUTORIAL_URL;
-        link.target = "_blank";
-        link.rel = "noreferrer noopener";
-        link.textContent = "\u{1F4D8} \u4F7F\u7528\u6559\u7A0B";
-        link.style.fontSize = "13px";
-        link.style.textDecoration = "none";
-        link.style.color = "var(--accent, #16a34a)";
-        link.title = "\u65B0\u7A97\u53E3\u6253\u5F00\u63A5\u5165\u6559\u7A0B";
-        bar.appendChild(link);
-        const restart = ui.button("\u91CD\u542F\u8FDE\u63A5", {
-          size: "sm",
-          onClick: () => {
-            restart.disabled = true;
-            restart.textContent = "\u91CD\u542F\u4E2D\u2026";
-            void ctx.invoke("restartConnection", []).then(
-              (r) => {
-                const res = r;
-                const msg = res?.message ?? (res?.ok ? "\u5DF2\u91CD\u542F\u8FDE\u63A5\u3002" : "\u91CD\u542F\u5931\u8D25\u3002");
-                toast(msg);
-                if (res?.target) restart.textContent = `\u5DF2\u91CD\u542F \xB7 ${res.target}`;
-              },
-              (e) => {
-                toast("\u91CD\u542F\u5931\u8D25\uFF1A" + (e instanceof Error ? e.message : String(e)));
-              }
-            ).finally(() => {
-              restart.disabled = false;
-              setTimeout(() => {
-                restart.textContent = "\u91CD\u542F\u8FDE\u63A5";
-              }, 4e3);
-            });
-          }
-        });
-        restart.title = "\u6309\u5F53\u524D\u914D\u7F6E\u91CD\u5EFA OneBot \u8FDE\u63A5\uFF08\u6539\u5B8C\u8FDE\u63A5\u53C2\u6570\u70B9\u4E00\u4E0B\u5373\u53EF\u751F\u6548\uFF09";
-        bar.appendChild(restart);
-        if (m.id === "general") {
-          void ctx.invoke("getReverseToken", []).then((r) => {
-            const t = typeof r === "string" ? r.trim() : "";
-            if (!t) return;
-            const box = document.createElement("div");
-            box.style.cssText = "margin-top:10px;padding:10px 12px;border-radius:8px;font-size:12px;line-height:1.7;border:1px solid rgba(220,38,38,.35);background:rgba(220,38,38,.06)";
-            const title = document.createElement("div");
-            title.style.cssText = "font-weight:600;margin-bottom:2px";
-            title.textContent = "\u53CD\u5411\u8FDE\u63A5\u8FD8\u9700\u8981\u4E00\u6B65\uFF1A\u628A\u4E0B\u9762\u8FD9\u4E32 Token \u4EA4\u7ED9\u534F\u8BAE\u7AEF";
-            const code = document.createElement("div");
-            code.className = "mono";
-            code.style.cssText = "word-break:break-all;padding:4px 6px;margin:4px 0;border-radius:4px;background:rgba(0,0,0,.06)";
-            code.textContent = t;
-            const steps = document.createElement("ol");
-            steps.style.cssText = "margin:4px 0 0 18px;padding:0";
-            for (const s of [
-              "\u5728\u534F\u8BAE\u7AEF\uFF08NapCat / SnowLuma\uFF09\u91CC\u6253\u5F00\u8FD9\u4E2A Bot \u7684\u300C\u8BBE\u7F6E\u53CD\u5411\u5BA2\u6237\u7AEF\u300D",
-              "\u628A\u4E0A\u9762\u8FD9\u4E32\u7C98\u8FDB\u300C\u9274\u6743 Token\u300D\u8F93\u5165\u6846",
-              "\u70B9\u300C\u4FDD\u5B58\u8FDE\u63A5\u300D\u2014\u2014\u522B\u5FD8\u4E86\u8FD9\u4E00\u6B65\uFF0C\u4E0D\u4FDD\u5B58\u4E0D\u4F1A\u751F\u6548"
-            ]) {
-              const li = document.createElement("li");
-              li.textContent = s;
-              steps.appendChild(li);
-            }
-            const foot = document.createElement("div");
-            foot.style.cssText = "margin-top:4px;opacity:.75";
-            foot.textContent = "Token \u81EA\u52A8\u751F\u6210\u5E76\u4FDD\u5B58\u5728 dataDir/reverse-token.txt\uFF0C\u91CD\u542F\u4E0D\u4F1A\u53D8\uFF1B\u6F0F\u586B\u6216\u4E0D\u4FDD\u5B58\u90FD\u4F1A\u8FDE\u4E0D\u4E0A\u3002";
-            box.append(title, code, steps, foot);
-            bar.parentElement?.insertBefore(box, bar.nextSibling);
-          }, () => {
-          });
-        }
-        sheet.body.appendChild(bar);
-        const tip = document.createElement("div");
-        tip.style.fontSize = "12px";
-        tip.style.opacity = "0.7";
-        tip.style.margin = "0 0 10px";
-        tip.innerHTML = "\u9ED8\u8BA4\u662F<b>\u53CD\u5411\u8FDE\u63A5</b>\uFF1A\u684C\u5BA0\u5F00\u76D1\u542C\u3001\u534F\u8BAE\u7AEF\uFF08NapCat / SnowLuma\uFF09\u4E3B\u52A8\u8FDE\u5165\u3002<b>Token \u5FC5\u586B</b>\u2014\u2014\u684C\u5BA0\u4F1A\u81EA\u52A8\u751F\u6210\u4E00\u4E32\uFF0C\u628A\u5B83\u586B\u8FDB\u534F\u8BAE\u7AEF\u300C\u8BBE\u7F6E\u53CD\u5411\u5BA2\u6237\u7AEF\u300D\u7684\u9274\u6743 Token \u5E76\u4FDD\u5B58\u3002\u53EA\u6709\u6539\u6210\u300C\u6B63\u5411\u8FDE\u63A5\u300D\u65F6\u624D\u6539\u586B\u534F\u8BAE\u7AEF<b>\u6B63\u5411 WS \u670D\u52A1\u5668</b>\u90A3\u4E2A Token\u3002";
-        sheet.body.appendChild(tip);
-      }
-      if (m.extra === "asr") {
-        const dl = ui.button("\u4E0B\u8F7D/\u6821\u9A8C ASR \u6A21\u578B", {
-          onClick: () => {
-            dl.textContent = "\u4E0B\u8F7D\u4E2D\u2026";
-            void ctx.invoke("downloadAsrModel", []).then(
-              (r) => {
-                toast(JSON.stringify(r));
-              },
-              (e) => {
-                toast("\u4E0B\u8F7D\u5931\u8D25\uFF1A" + (e instanceof Error ? e.message : String(e)));
-              }
-            ).finally(() => {
-              dl.textContent = "\u4E0B\u8F7D/\u6821\u9A8C ASR \u6A21\u578B";
-            });
-          }
-        });
-        sheet.body.appendChild(dl);
-      }
-      sheet.body.appendChild(formWrap);
-      ctx.root.appendChild(sheet.el);
-      void loadSchema(ctx, m).then((schema) => {
-        if (!schema) {
-          formWrap.replaceChildren();
-          formWrap.textContent = "\u914D\u7F6E\u8BFB\u53D6\u5931\u8D25\uFF08\u8BF7\u786E\u8BA4 Cortico \u5DF2\u6574\u8FDB\u7A0B\u91CD\u542F\u5E76\u5237\u65B0\u9875\u9762\uFF09\u3002";
-        } else {
-          renderForm(schema);
-        }
-      });
-    }
-  };
-}
-function sectionEl(title, items) {
-  const wrap = document.createElement("div");
-  const h = document.createElement("div");
-  h.style.fontWeight = "600";
-  h.style.margin = "8px 0 4px";
-  h.textContent = title + (items.length ? ` (${items.length})` : "");
-  wrap.appendChild(h);
-  if (!items.length) {
-    const p = document.createElement("div");
-    p.style.opacity = "0.5";
-    p.textContent = "\uFF08\u7A7A\uFF09";
-    wrap.appendChild(p);
-  }
-  for (const it of items) {
-    const d = document.createElement("div");
-    d.style.padding = "2px 0";
-    d.style.fontSize = "13px";
-    d.textContent = it;
-    wrap.appendChild(d);
-  }
-  return wrap;
-}
-var ROSTER_KEYS = {
-  groups: "worlds.qqbot.groups",
-  privates: "worlds.qqbot.privates"
-};
-var ROSTER_LABELS = { groups: "\u76D1\u542C\u7FA4", privates: "\u76D1\u542C\u79C1\u804A" };
-var rosterPanel = {
-  mount(ctx) {
-    const ui = ctx.ui;
-    const sheet = ui.sheet({ title: "\u76D1\u542C\u540D\u5355", desc: "\u5F53\u524D\u76D1\u542C\u7684\u7FA4\u4E0E\u79C1\u804A\uFF1B\u4E0B\u65B9\u53EF\u76F4\u63A5\u7F16\u8F91\uFF0C\u4FDD\u5B58\u5373\u65F6\u751F\u6548\uFF08\u65E0\u9700\u91CD\u542F\uFF09\u3002" });
-    const status = ui.msgline("\u52A0\u8F7D\u76D1\u542C\u540D\u5355\u2026");
-    sheet.body.appendChild(status);
-    const formHost = document.createElement("div");
-    sheet.body.appendChild(formHost);
-    ctx.root.appendChild(sheet.el);
-    const errText = (e) => e instanceof Error ? e.message : String(e);
-    const build = (data) => {
-      formHost.replaceChildren();
-      const groupsVal = (data.groups || []).join(" ");
-      const privatesVal = (data.privates || []).join(" ");
-      const info = document.createElement("div");
-      info.style.fontSize = "12px";
-      info.style.opacity = "0.7";
-      info.style.marginBottom = "8px";
-      info.textContent = `selfId: ${data.selfId ?? "\u2014"}  mode: ${data.mode ?? "\u2014"}  \u7FA4\u6570: ${(data.groups || []).length}  \u79C1\u804A\u6570: ${(data.privates || []).length}`;
-      const saveField = async (which, raw) => {
-        status.textContent = `\u6B63\u5728\u4FDD\u5B58${ROSTER_LABELS[which]}\u2026`;
-        try {
-          await ctx.setConfig("world:qqbot", { [ROSTER_KEYS[which]]: raw.trim() });
-          status.textContent = `${ROSTER_LABELS[which]}\u5DF2\u4FDD\u5B58 \u2713 \u5373\u65F6\u751F\u6548\uFF08\u65E0\u9700\u91CD\u542F\uFF09`;
-        } catch (e) {
-          status.textContent = `${ROSTER_LABELS[which]}\u4FDD\u5B58\u5931\u8D25\uFF1A${errText(e)}`;
-          status.classList.add("bad");
-          return;
-        }
-        status.classList.remove("bad");
-        try {
-          const r = await ctx.invoke("getRoster");
-          info.textContent = `selfId: ${r.selfId ?? "\u2014"}  mode: ${r.mode ?? "\u2014"}  \u7FA4\u6570: ${(r.groups || []).length}  \u79C1\u804A\u6570: ${(r.privates || []).length}`;
-        } catch {
-        }
-      };
-      const commitGroups = (v) => {
-        void saveField("groups", v);
-      };
-      const commitPrivates = (v) => {
-        void saveField("privates", v);
-      };
-      const groupsInput = ui.textarea({
-        value: groupsVal,
-        rows: 3,
-        placeholder: "\u76D1\u542C\u7684\u7FA4\u53F7\uFF0C\u7528\u7A7A\u683C\u6216\u9017\u53F7\u5206\u9694\uFF1B\u7559\u7A7A=\u4E0D\u76D1\u542C\u4EFB\u4F55\u7FA4",
-        onChange: commitGroups,
-        onCommit: commitGroups
-      });
-      const privatesInput = ui.textarea({
-        value: privatesVal,
-        rows: 3,
-        placeholder: "\u76D1\u542C\u7684\u79C1\u804A QQ \u53F7\uFF0C\u7528\u7A7A\u683C\u6216\u9017\u53F7\u5206\u9694\uFF1B\u7559\u7A7A=\u4E0D\u76D1\u542C\u79C1\u804A",
-        onChange: commitPrivates,
-        onCommit: commitPrivates
-      });
-      const groupWrap = document.createElement("div");
-      groupWrap.style.margin = "10px 0";
-      const gl = document.createElement("div");
-      gl.style.fontWeight = "600";
-      gl.style.marginBottom = "3px";
-      gl.textContent = "\u76D1\u542C\u7FA4\uFF08\u7A7A\u683C/\u9017\u53F7\u5206\u9694\uFF09";
-      groupWrap.append(gl, groupsInput);
-      const privWrap = document.createElement("div");
-      privWrap.style.margin = "10px 0";
-      const pl = document.createElement("div");
-      pl.style.fontWeight = "600";
-      pl.style.marginBottom = "3px";
-      pl.textContent = "\u76D1\u542C\u79C1\u804A\uFF08\u7A7A\u683C/\u9017\u53F7\u5206\u9694\uFF09";
-      privWrap.append(pl, privatesInput);
-      const saveAll = ui.button("\u4FDD\u5B58\u4E24\u4E2A\u540D\u5355", {
-        onClick: () => {
-          status.textContent = "\u6B63\u5728\u4FDD\u5B58\u2026";
-          void ctx.setConfig("world:qqbot", {
-            [ROSTER_KEYS.groups]: groupsInput.value.trim(),
-            [ROSTER_KEYS.privates]: privatesInput.value.trim()
-          }).then(
-            () => {
-              status.textContent = "\u76D1\u542C\u7FA4\u4E0E\u76D1\u542C\u79C1\u804A\u5DF2\u4FDD\u5B58 \u2713 \u5373\u65F6\u751F\u6548";
-              status.classList.remove("bad");
-            },
-            (e) => {
-              status.textContent = "\u4FDD\u5B58\u5931\u8D25\uFF1A" + errText(e);
-              status.classList.add("bad");
-            }
-          );
-        }
-      });
-      formHost.append(info, groupWrap, privWrap, saveAll);
-      formHost.appendChild(sectionEl("\u6D3B\u8DC3\u4F1A\u8BDD", (data.convs || []).map((c) => `${c.label || c.address} [${c.kind || "?"}]${c.active ? " \u2022\u5728\u7EBF" : ""} \u6210\u5458:${c.members ?? 0}`)));
-    };
-    const load = () => {
-      status.textContent = "\u52A0\u8F7D\u76D1\u542C\u540D\u5355\u2026";
-      status.classList.remove("bad");
-      return ctx.invoke("getRoster").then(
-        (r) => {
-          status.textContent = "\u7F16\u8F91\u540E\u5931\u7126\u6216\u6309 Ctrl/\u2318+Enter \u5373\u81EA\u52A8\u4FDD\u5B58\u3002";
-          build(r);
-        },
-        (e) => {
-          status.textContent = "\u76D1\u542C\u540D\u5355\u8BFB\u53D6\u5931\u8D25\uFF1A" + errText(e);
-          status.classList.add("bad");
-        }
-      );
-    };
-    void load();
-  }
-};
 var listenPanel = {
   mount(ctx) {
     const ui = ctx.ui;
@@ -674,6 +341,36 @@ var listenPanel = {
       groupSheet.append(mentionTitle, mentionTable.el);
       grid.appendChild(groupSheet);
       host.appendChild(grid);
+      const batch = ui.foldSheet("edit-roster", { title: "\u6279\u91CF\u7F16\u8F91\u76D1\u542C\u540D\u5355" });
+      const groupsInput = ui.textarea({ value: data.groups.map((g) => g.id).join(" "), rows: 2 });
+      const privateInput = ui.textarea({ value: data.friends.map((f) => f.id).join(" "), rows: 2 });
+      batch.body.append(ui.field("\u76D1\u542C\u7FA4\u53F7", groupsInput), ui.field("\u76D1\u542C\u79C1\u804A QQ \u53F7", privateInput));
+      batch.body.appendChild(ui.button("\u4FDD\u5B58\u4E24\u4E2A\u540D\u5355", { onClick: () => {
+        const patch = {};
+        for (const [key, pausedKey, input, entries] of [
+          ["groups", "pausedGroups", groupsInput, data.groups],
+          ["privates", "pausedPrivates", privateInput, data.friends]
+        ]) {
+          const ids = input.value.trim().split(/[\s,，]+/).filter(Boolean);
+          if (ids.some((id) => !/^[1-9]\d*$/.test(id) || !Number.isSafeInteger(Number(id)))) {
+            status.textContent = "\u8BF7\u586B\u5199\u6709\u6548\u7684 QQ \u53F7\u6216\u7FA4\u53F7\uFF0C\u7528\u9017\u53F7\u6216\u7A7A\u683C\u5206\u9694\u3002";
+            status.classList.add("bad");
+            return;
+          }
+          const keep = new Set(ids);
+          patch["worlds.qqbot." + key] = [...keep].join(" ");
+          patch["worlds.qqbot." + pausedKey] = entries.filter((x) => !x.listening && keep.has(String(x.id))).map((x) => x.id).join(" ");
+        }
+        void save(patch, "\u76D1\u542C\u540D\u5355");
+      } }));
+      const active = ui.foldSheet("roster-conversations", { title: "\u4F1A\u8BDD\u72B6\u6001" });
+      const table = ui.table({ head: ["\u4F1A\u8BDD", "\u7C7B\u578B", "\u5730\u5740", "\u72B6\u6001", "\u5DF2\u8BB0\u5F55\u6210\u5458"] });
+      for (const c of data.conversations) {
+        table.addRow([c.label || c.address, c.kind === "group" ? "\u7FA4\u804A" : "\u79C1\u804A", c.address, c.active ? "\u6D3B\u8DC3" : "\u672A\u6D3B\u8DC3", String(c.members)]);
+      }
+      if (!data.conversations.length) table.clear("\u6682\u65E0\u4F1A\u8BDD");
+      active.body.appendChild(table.el);
+      host.append(batch.el, active.el);
     };
     const load = async () => {
       status.textContent = "\u52A0\u8F7D\u76D1\u542C\u72B6\u6001\u2026";
@@ -823,6 +520,25 @@ var listenPanel = {
           });
           if (field) right2.body.appendChild(field);
         }
+        if (reverse) {
+          const result = document.createElement("div");
+          const reveal = ui.button("\u67E5\u770B\u5F53\u524D\u53CD\u5411\u8FDE\u63A5 Token", { onClick: async () => {
+            result.replaceChildren();
+            try {
+              const token = await ctx.invoke("getReverseToken");
+              if (!token) {
+                result.textContent = "\u5F53\u524D\u6CA1\u6709\u751F\u6548\u7684\u53CD\u5411\u8FDE\u63A5 Token\u3002";
+                return;
+              }
+              const code = document.createElement("code");
+              code.textContent = token;
+              result.append(code, ui.copyButton(token), ui.button("\u9690\u85CF", { onClick: () => result.replaceChildren() }));
+            } catch {
+              result.textContent = "\u8BFB\u53D6 Token \u5931\u8D25\uFF0C\u8BF7\u91CD\u8BD5\u3002";
+            }
+          } });
+          right2.body.append(reveal, result);
+        }
         return right2;
       };
       let right = makeRight(currentMode);
@@ -874,20 +590,6 @@ var DELIVERY_MODES = [
 function fixedOffsetZone(hours) {
   if (hours === 0) return "UTC";
   return hours > 0 ? `Etc/GMT-${hours}` : `Etc/GMT+${Math.abs(hours)}`;
-}
-function timezoneHour(value) {
-  try {
-    const raw = new Intl.DateTimeFormat("en-US", {
-      timeZone: value,
-      timeZoneName: "shortOffset"
-    }).formatToParts(/* @__PURE__ */ new Date()).find((p) => p.type === "timeZoneName")?.value ?? "";
-    const match = raw.match(/GMT([+-])(\d{1,2})(?::(\d{2}))?/);
-    if (!match) return 0;
-    const hour = Number(match[2]) + Number(match[3] ?? 0) / 60;
-    return match[1] === "-" ? -hour : hour;
-  } catch {
-    return 8;
-  }
 }
 var deliveryPanel = {
   mount(ctx) {
@@ -990,7 +692,7 @@ var deliveryPanel = {
       lab.textContent = label;
       if (def.description) lab.appendChild(infoBadge(def.description));
       const input = ui.textarea({
-        value: values[key] == null ? "" : String(values[key]),
+        value: Array.isArray(values[key]) ? values[key].join("\n") : String(values[key] ?? ""),
         rows,
         onChange: (v) => saveConfig(key, v),
         onCommit: (v) => saveConfig(key, v)
@@ -1118,7 +820,6 @@ var deliveryPanel = {
         wakeLeft.appendChild(wakeLeftTitle);
         wakeRight.appendChild(wakeRightTitle);
         for (const field of [
-          compactText("worlds.qqbot.triggerKeywords", "\u5524\u9192\u5173\u952E\u8BCD", 2, "\u9017\u53F7\u6216\u6362\u884C\u5206\u9694\uFF1B\u7559\u7A7A\u5173\u95ED"),
           compactToggle("worlds.qqbot.replyWake", "\u5F15\u7528\u81EA\u5DF1\u65F6\u5524\u9192"),
           compactToggle("worlds.qqbot.groupPokeWake", "\u6233 bot \u89C6\u4E3A\u5524\u9192")
         ]) {
@@ -1147,10 +848,8 @@ var deliveryPanel = {
         wakeLeft.appendChild(wakeLeftTitle);
         wakeRight.appendChild(wakeRightTitle);
         for (const field of [
-          compactText("worlds.qqbot.triggerKeywords", "\u5524\u9192\u5173\u952E\u8BCD", 2, "\u9017\u53F7\u6216\u6362\u884C\u5206\u9694\uFF1B\u7559\u7A7A\u5173\u95ED"),
           compactToggle("worlds.qqbot.replyWake", "\u5F15\u7528\u81EA\u5DF1\u65F6\u5524\u9192"),
-          compactToggle("worlds.qqbot.groupPokeWake", "\u6233 bot \u89C6\u4E3A\u5524\u9192"),
-          compactNumber("worlds.qqbot.historyBackfillLimit", "\u5524\u9192\u65F6\u9644\u5E26\u66F4\u65E9\u5386\u53F2", "\u6761", "\u5728\u672A\u8BFB\u4E0A\u4E0B\u6587\u4E4B\u5916\u9644\u5E26\uFF1B0 = \u4E0D\u9644\u5E26")
+          compactToggle("worlds.qqbot.groupPokeWake", "\u6233 bot \u89C6\u4E3A\u5524\u9192")
         ]) {
           if (field) wakeLeft.appendChild(field);
         }
@@ -1166,10 +865,8 @@ var deliveryPanel = {
       } else if (currentMode === "active") {
         const note = document.createElement("div");
         note.className = "delivery-empty";
-        note.textContent = "\u4E3B\u52A8\u67E5\u6536\u6CA1\u6709\u5176\u4ED6\u4E13\u5C5E\u53C2\u6570\u3002\u666E\u901A\u6D88\u606F\u8FDB\u5165\u672A\u8BFB\u7BB1\uFF0C\u7531 bot \u4E3B\u52A8 peek/read\uFF1B\u79C1\u804A\u59CB\u7EC8\u76F4\u6295\u89C1\u672C\u680F\uFF0C\u8F93\u5165\u8282\u6D41\u548C\u65AD\u6863\u8865\u6536\u89C1\u5171\u901A\u8BBE\u7F6E\uFF0C\u7FA4\u6210\u5458\u52A0\u5165/\u9000\u51FA\u76F4\u6295\u89C1\u300C\u7FA4\u7BA1\u7406\u300D\u9875\u3002";
+        note.textContent = "\u4E3B\u52A8\u67E5\u6536\u6CA1\u6709\u5176\u4ED6\u4E13\u5C5E\u53C2\u6570\u3002\u666E\u901A\u6D88\u606F\u8FDB\u5165\u672A\u8BFB\u7BB1\uFF0C\u7531 bot \u4E3B\u52A8 peek/read\uFF1B\u79C1\u804A\u59CB\u7EC8\u76F4\u6295\u89C1\u63A5\u6536\u4FA7\uFF0C\u8F93\u5165\u8282\u6D41\u548C\u65AD\u6863\u8865\u6536\u89C1\u5171\u901A\u8BBE\u7F6E\uFF0C\u7FA4\u6210\u5458\u52A0\u5165/\u9000\u51FA\u76F4\u6295\u89C1\u300C\u7FA4\u7BA1\u7406\u300D\u9875\u3002";
         modeHost.appendChild(note);
-        const direct = fieldFor("worlds.qqbot.alwaysDirectPrivate");
-        if (direct) modeHost.appendChild(direct);
       } else {
         const note = document.createElement("div");
         note.className = "delivery-empty";
@@ -1345,41 +1042,39 @@ var deliveryPanel = {
       timeHead.className = "delivery-subhead";
       timeHead.textContent = "\u65F6\u95F4\u8BBE\u7F6E";
       const tzValue = String(values["worlds.qqbot.timezone"] ?? "Asia/Shanghai");
-      let tzHour = Math.max(-12, Math.min(12, Math.round(timezoneHour(tzValue))));
-      const tzControl = document.createElement("div");
-      tzControl.className = "delivery-number timezone-number";
-      const tzUtc = document.createElement("span");
-      tzUtc.className = "delivery-unit timezone-utc";
-      tzUtc.textContent = "UTC";
-      const tzInput = ui.input({
-        value: String(tzHour),
-        type: "number"
-      });
-      tzInput.min = "-12";
-      tzInput.max = "12";
-      tzInput.step = "1";
-      tzInput.inputMode = "numeric";
-      tzInput.title = "\u53EF\u7528\u6846\u5185\u4E0A\u4E0B\u7BAD\u5934\u8C03\u6574";
+      const tzInput = ui.input({ value: tzValue, placeholder: "Asia/Shanghai" });
       const commitTimezone = () => {
-        const raw = tzInput.value.trim();
-        const parsed = raw === "" ? NaN : Number(raw);
-        const next = Number.isFinite(parsed) ? Math.max(-12, Math.min(12, Math.round(parsed))) : tzHour;
-        tzInput.value = String(next);
-        if (next === tzHour) return;
-        tzHour = next;
-        saveConfig("worlds.qqbot.timezone", fixedOffsetZone(next));
+        const next = tzInput.value.trim();
+        try {
+          new Intl.DateTimeFormat("zh", { timeZone: next });
+        } catch {
+          status.textContent = "\u65F6\u533A\u65E0\u6548\uFF0C\u8BF7\u8F93\u5165 Asia/Shanghai \u7B49\u65F6\u533A\u540D\u79F0\u6216\u9009\u62E9\u56FA\u5B9A UTC \u504F\u79FB\u3002";
+          status.classList.add("bad");
+          return;
+        }
+        if (next !== values["worlds.qqbot.timezone"]) saveConfig("worlds.qqbot.timezone", next);
       };
       tzInput.addEventListener("change", commitTimezone);
       tzInput.addEventListener("keydown", (event) => {
-        if (event.key !== "Enter") return;
-        event.preventDefault();
-        tzInput.blur();
+        if (event.key === "Enter") tzInput.blur();
       });
-      tzControl.append(tzUtc, tzInput);
+      const offsets = Array.from({ length: 27 }, (_, i) => i - 12);
+      const quick = ui.select({
+        value: "",
+        options: [
+          { value: "", label: "\u9009\u62E9\u56FA\u5B9A UTC \u504F\u79FB" },
+          ...offsets.map((h) => ({ value: fixedOffsetZone(h), label: "UTC" + (h < 0 ? "" : "+") + h }))
+        ],
+        onChange: (value) => {
+          if (value) {
+            tzInput.value = value;
+            commitTimezone();
+            quick.value = "";
+          }
+        }
+      });
       const secondsToggle = compactToggle("worlds.qqbot.timeShowSeconds", "\u5F53\u524D\u65F6\u95F4\u7CBE\u786E\u5230\u79D2");
-      const tzField = ui.field("\u65F6\u533A", tzControl);
-      tzField.classList.add("timezone-row");
-      timeBlock.append(timeHead, tzField);
+      timeBlock.append(timeHead, ui.field("\u65F6\u533A\u540D\u79F0", tzInput), quick);
       if (secondsToggle) {
         secondsToggle.classList.add("timezone-seconds");
         timeBlock.appendChild(secondsToggle);
@@ -1428,6 +1123,9 @@ var deliveryPanel = {
       sendTitle.textContent = "\u53D1\u9001\u4FA7";
       for (const block of [
         receiveTitle,
+        compactText("worlds.qqbot.triggerKeywords", "\u5524\u9192\u5173\u952E\u8BCD", 2, "\u9017\u53F7\u6216\u6362\u884C\u5206\u9694\uFF1B\u7559\u7A7A\u5173\u95ED"),
+        compactNumber("worlds.qqbot.historyBackfillLimit", "\u5524\u9192\u65F6\u9644\u5E26\u66F4\u65E9\u5386\u53F2", "\u6761", "\u5728\u672A\u8BFB\u4E0A\u4E0B\u6587\u4E4B\u5916\u9644\u5E26\uFF1B0 = \u4E0D\u9644\u5E26"),
+        fieldFor("worlds.qqbot.alwaysDirectPrivate"),
         imageAttachBlock,
         autoVideoBlock,
         dropNoiseBlock,
@@ -1708,13 +1406,18 @@ var sensePanel = {
         const status = ui.msgline("\u4FEE\u6539\u540E\u81EA\u52A8\u4FDD\u5B58\uFF1B\u5E26 ? \u7684\u8BF4\u660E\u53EF\u60AC\u505C\u67E5\u770B\u3002");
         const more = document.createElement("div");
         more.className = "sense-settings-grid sense-more";
-        more.hidden = item.key === "sticker" ? false : !enabled;
+        const settings = document.createElement("details");
+        settings.open = enabled;
+        const settingsTitle = document.createElement("summary");
+        settingsTitle.textContent = item.name + "\u8BBE\u7F6E";
+        settings.append(settingsTitle, more);
         let syncVoiceAsr = () => {
         };
         let asrBoxSlot = null;
         const master = document.createElement("div");
         master.className = "sense-master";
         const commit = (key, v, after) => {
+          if (key === "worlds.qqbot.voice.voiceApiKeySecret" && typeof v === "string") v = v.trim();
           const changedDef = byKey.get(key);
           const needsRestart = changedDef?.xHot === false;
           const targetGroup = key.startsWith("worlds.qqbot.asr.") ? ASR_GROUP : item.group;
@@ -1730,7 +1433,7 @@ var sensePanel = {
                 ui.toast("\u8BBE\u7F6E\u5DF2\u4FDD\u5B58\uFF0C\u91CD\u542F Coopanion \u540E\u751F\u6548");
               }
               if (key === item.enabledKey) {
-                if (item.key !== "sticker") more.hidden = !v;
+                settings.open = !!v;
                 if (guideEl) guideEl.hidden = !!v;
                 syncVoiceAsr(!!v);
                 setStatus(item, !!v);
@@ -2060,6 +1763,12 @@ var sensePanel = {
             providerFields.replaceChildren();
             const keys = VOICE_PROVIDER_FIELDS[provider] ?? [];
             for (const key of keys) appendField(providerFields, key);
+            const other = [...new Set(Object.values(VOICE_PROVIDER_FIELDS).flat())].filter((key) => !keys.includes(key));
+            if (other.length) {
+              const extra = ui.foldSheet("voice-other-providers", { title: "\u5176\u4ED6\u8BED\u97F3\u4F9B\u5E94\u5546\u53C2\u6570" });
+              for (const key of other) appendField(extra.body, key);
+              providerFields.appendChild(extra.el);
+            }
             markProvider(provider);
           };
           if (providerDef) providerRow.appendChild(fieldFor(providerDef, (v) => renderProviderFields(String(v))));
@@ -2073,34 +1782,13 @@ var sensePanel = {
           const asrEnabledKey = "worlds.qqbot.voice.asr";
           const asrDef = byKey.get(asrEnabledKey);
           const asrOn = Boolean(values[asrEnabledKey]);
-          let asrSection = null;
           let refreshAsrState = () => {
           };
           const asrMaster = document.createElement("div");
           asrMaster.className = "sense-master";
           let asrInput = null;
-          let asrPromptOpen = false;
-          const promptAsrNeedsVoice = () => {
-            if (asrPromptOpen || !asrInput?.disabled) return;
-            asrPromptOpen = true;
-            void ui.confirm({
-              title: "\u9700\u8981\u542F\u7528\u8BED\u97F3",
-              body: "\u8BF7\u5148\u52FE\u9009\u4E0A\u65B9\u7684\u300C\u542F\u7528\u8BED\u97F3\u300D\uFF0C\u518D\u5F00\u542F\u300C\u6536\u8BED\u97F3\u8F6C\u6587\u5B57\u300D\u3002"
-            }).finally(() => {
-              asrPromptOpen = false;
-            });
-          };
-          asrMaster.addEventListener("click", (ev) => {
-            if (!asrInput?.disabled) return;
-            ev.preventDefault();
-            ev.stopPropagation();
-            promptAsrNeedsVoice();
-          }, true);
           if (asrDef) {
-            const asrToggle = inlineCheck(asrDef, asrOn, (v) => {
-              if (asrSection) asrSection.hidden = !v;
-              if (v) refreshAsrState();
-            });
+            const asrToggle = inlineCheck(asrDef, asrOn);
             asrInput = asrToggle.querySelector("input");
             asrMaster.appendChild(asrToggle);
             syncVoiceAsr = (on) => {
@@ -2109,7 +1797,6 @@ var sensePanel = {
               asrInput.style.pointerEvents = on ? "" : "none";
               asrToggle.classList.toggle("is-disabled", !on);
               asrToggle.setAttribute("aria-disabled", String(!on));
-              if (asrSection) asrSection.hidden = !on || !asrInput.checked;
             };
             syncVoiceAsr(enabled);
           } else {
@@ -2122,8 +1809,6 @@ var sensePanel = {
           asrBox.className = "sense-asr-section";
           const asrBody = document.createElement("div");
           asrBody.className = "sense-asr-body";
-          asrBody.hidden = !asrOn || !enabled;
-          asrSection = asrBody;
           if (!asrSchema) {
             const error = document.createElement("div");
             error.className = "sense-asr-error";
@@ -2179,11 +1864,33 @@ var sensePanel = {
               }
             });
             asrDownload.classList.add("sense-asr-download");
-            asrTools.append(asrStateText, asrDownload);
+            const details = document.createElement("details");
+            const heading = document.createElement("summary");
+            heading.textContent = "\u8BED\u97F3\u670D\u52A1\u72B6\u6001\u548C\u6A21\u578B\u4E0B\u8F7D\u65E5\u5FD7";
+            const voiceState = document.createElement("pre");
+            const modelLog = document.createElement("pre");
+            const refreshVoice = async () => {
+              try {
+                voiceState.textContent = statusText(await ctx.invoke("getVoiceState"));
+              } catch {
+                voiceState.textContent = "\u8BED\u97F3\u72B6\u6001\u8BFB\u53D6\u5931\u8D25";
+              }
+            };
+            details.addEventListener("toggle", () => {
+              if (details.open) void refreshVoice();
+            });
+            details.append(heading, ui.button("\u5237\u65B0\u72B6\u6001", { onClick: () => {
+              void refreshVoice();
+              void refreshAsrState();
+            } }), voiceState, modelLog);
+            asrTools.append(asrStateText, asrDownload, details);
             const asrFields = document.createElement("div");
             asrFields.className = "sense-settings-grid sense-asr-fields";
             let asrState = null;
             let asrPoll = null;
+            ctx.signal.addEventListener("abort", () => {
+              if (asrPoll) clearTimeout(asrPoll);
+            }, { once: true });
             const scheduleAsrPoll = () => {
               if (asrPoll) return;
               asrPoll = setTimeout(() => {
@@ -2192,6 +1899,7 @@ var sensePanel = {
               }, 2e3);
             };
             const paintAsrState = () => {
+              modelLog.textContent = asrState ? [asrState.modelPath, asrState.download?.detail, ...asrState.download?.log ?? []].filter(Boolean).join("\n") : "";
               if (!asrState) {
                 asrStateText.textContent = "\u6A21\u578B\u72B6\u6001\u8BFB\u53D6\u5931\u8D25";
                 asrDownload.disabled = false;
@@ -2213,13 +1921,13 @@ var sensePanel = {
               asrStateText.title = asrState.modelPath || "";
             };
             refreshAsrState = async () => {
-              if (!asrSection || asrSection.hidden) return;
+              if (ctx.signal.aborted || gen !== generation || openKey !== item.key) return;
               try {
                 asrState = await ctx.invoke("getAsrModelState", []);
               } catch {
                 asrState = null;
               }
-              if (gen !== generation || openKey !== item.key) return;
+              if (ctx.signal.aborted || gen !== generation || openKey !== item.key) return;
               paintAsrState();
             };
             const renderAsrMode = (mode) => {
@@ -2227,9 +1935,14 @@ var sensePanel = {
               const modeFields = ASR_MODE_FIELDS[mode] ?? [];
               for (const key of modeFields) appendField(asrFields, key);
               for (const key of ASR_COMMON_FIELDS) appendField(asrFields, key);
-              asrTools.hidden = mode !== "local";
+              const other = Object.values(ASR_MODE_FIELDS).flat().filter((key) => !modeFields.includes(key));
+              if (other.length) {
+                const extra = ui.foldSheet("asr-other-modes", { title: "\u5176\u4ED6\u8BC6\u522B\u6A21\u5F0F\u53C2\u6570" });
+                for (const key of other) appendField(extra.body, key);
+                asrFields.appendChild(extra.el);
+              }
               markAsrMode(mode);
-              if (mode === "local") void refreshAsrState();
+              void refreshAsrState();
             };
             const asrModeDef = byKey.get(ASR_MODE_KEY);
             const asrModeRow = document.createElement("div");
@@ -2414,7 +2127,7 @@ var sensePanel = {
         body.className = "sense-settings";
         if (enabledDef && item.key !== "sticker") body.appendChild(master);
         if (guideEl) body.appendChild(guideEl);
-        body.append(more, status);
+        body.append(item.key === "sticker" ? more : settings, status);
         if (asrBoxSlot) body.insertBefore(asrBoxSlot, status);
         stage.replaceChildren(body);
       } catch (e) {
@@ -2454,60 +2167,6 @@ var sensePanel = {
     ctx.root.appendChild(page);
     select(initial);
     for (const item of SENSE_PAGES) void loadStatus(item);
-  }
-};
-var eventsPanel = {
-  mount(ctx) {
-    const ui = ctx.ui;
-    const sheet = ui.sheet({ title: "\u5B9E\u65F6\u4E8B\u4EF6", desc: "QQ \u6D88\u606F\u4E0E\u901A\u77E5\u7684\u5B9E\u65F6\u6D41\uFF08\u79BB\u7EBF\u4E5F\u80FD\u770B\u5DF2\u5B58\u50A8\u7684\uFF09\u3002" });
-    const status = document.createElement("div");
-    status.style.fontSize = "11px";
-    status.style.opacity = "0.6";
-    status.style.marginBottom = "6px";
-    status.textContent = "\u8FDE\u63A5\u4E2D\u2026";
-    const list = document.createElement("div");
-    list.style.maxHeight = "calc(100vh - 320px)";
-    list.style.overflowY = "auto";
-    sheet.body.append(status, list);
-    ctx.root.appendChild(sheet.el);
-    const handle = ctx.stream({
-      open: () => {
-        status.textContent = "\u25CF \u5DF2\u8FDE\u63A5";
-      },
-      close: (willRetry) => {
-        status.textContent = willRetry ? "\u25CB \u5DF2\u65AD\u5F00\uFF0C\u91CD\u8FDE\u4E2D\u2026" : "\u25CB \u5DF2\u65AD\u5F00";
-      },
-      message: (text) => {
-        let e = {};
-        try {
-          e = JSON.parse(text);
-        } catch {
-          e = { text };
-        }
-        const row = document.createElement("div");
-        row.style.display = "flex";
-        row.style.gap = "6px";
-        row.style.padding = "3px 0";
-        row.style.borderBottom = "1px solid rgba(127,127,127,0.12)";
-        row.style.fontSize = "12px";
-        const t = document.createElement("span");
-        t.style.opacity = "0.5";
-        t.style.flex = "0 0 auto";
-        t.textContent = (e.ts || "").slice(11, 19);
-        const ty = document.createElement("span");
-        ty.style.flex = "0 0 auto";
-        ty.style.opacity = "0.7";
-        ty.textContent = e.type || "";
-        const tx = document.createElement("span");
-        tx.style.flex = "1";
-        tx.textContent = e.text || "";
-        row.append(t, ty, tx);
-        list.appendChild(row);
-        while (list.childElementCount > 300) list.removeChild(list.firstChild);
-        list.scrollTop = list.scrollHeight;
-      }
-    });
-    return handle;
   }
 };
 function senderKeyConversation(key) {
@@ -2601,7 +2260,14 @@ var recordsPanel = {
     tbody.appendChild(emptyRow);
     table.append(thead, tbody);
     tableWrap.appendChild(table);
-    sheet.body.append(status, tableWrap);
+    let rawText = false;
+    const showRaw = ui.checkbox("\u663E\u793A\u4E8B\u4EF6\u539F\u6587", { checked: false, onChange: (value) => {
+      rawText = value;
+      for (const cell of tbody.querySelectorAll(".sense-events-text")) {
+        cell.textContent = (value ? cell.dataset.raw : cell.dataset.compact) ?? "";
+      }
+    } });
+    sheet.body.append(status, showRaw.el, tableWrap);
     ctx.root.appendChild(sheet.el);
     const wakeSheet = ui.sheet({
       title: "\u5524\u9192\u8BB0\u5F55\u6587\u4EF6",
@@ -2777,7 +2443,9 @@ ${info.path}` : "\u8FD8\u6CA1\u6709\u586B\u5199\u5524\u9192\u8BB0\u5F55\u6587\u4
         }
         const textCell = document.createElement("td");
         textCell.className = "sense-events-text";
-        textCell.textContent = compact.text || e.text || "";
+        textCell.dataset.raw = e.text || "";
+        textCell.dataset.compact = compact.text || e.text || "";
+        textCell.textContent = rawText ? textCell.dataset.raw : textCell.dataset.compact;
         row.append(timeCell, typeCell, textCell);
         tbody.appendChild(row);
         while (tbody.childElementCount > 300) tbody.removeChild(tbody.firstElementChild);
@@ -2787,15 +2455,9 @@ ${info.path}` : "\u8FD8\u6CA1\u6709\u586B\u5199\u5524\u9192\u8BB0\u5F55\u6587\u4
     return handle;
   }
 };
-var panels = {};
-for (const m of MODULES) panels[m.id] = makePanel(m);
-panels["roster"] = rosterPanel;
-panels["listen"] = listenPanel;
-panels["delivery"] = deliveryPanel;
-panels["sense"] = sensePanel;
-panels["events"] = eventsPanel;
-panels["records"] = recordsPanel;
-var bundle = { panels };
+var bundle = {
+  panels: { listen: listenPanel, delivery: deliveryPanel, sense: sensePanel, records: recordsPanel }
+};
 var client_default = bundle;
 export {
   client_default as default

@@ -4560,46 +4560,11 @@ export class QQWorld implements World {
       },
     ];
     // 按模块拆分的控制台面板：每个模块一组完整可编辑配置（通用配置表单 + 运行时状态）。
-    const modulePanels: Array<{ id: string; title: string; description: string; group: string; prefix: string; topOnly: boolean; status?: string; extra?: string }> = [
-      { id: 'patch', title: '接收与发送策略', description: '批量投递、临时接管、防抖、长文本发送与随机表情池。', group: 'world:qqbot', prefix: '@patch', topOnly: false },
-      { id: 'time', title: '时间', description: '当前时间的时区与显示精度。', group: 'world:qqbot', prefix: 'worlds.qqbot.time', topOnly: false },
-      { id: 'general', title: '连接与监听', description: 'OneBot 连接参数与监听名单；连接类改动需重启生效。', group: 'world:qqbot', prefix: '', topOnly: true },
-      { id: 'vision', title: '视觉', description: '图片与视频理解：主模型看图优先，视频按间隔抽帧拼图；主模型不支持图片时可回退到辅助 VLM。', group: 'world:qqbot', prefix: 'worlds.qqbot.vision.', topOnly: false },
-      { id: 'sticker', title: '表情包', description: '自动收藏表情包：下载消息里的图片并标注情感/用处。', group: 'world:qqbot', prefix: 'worlds.qqbot.sticker.', topOnly: false },
-      { id: 'proactive', title: '主动说话', description: '后台按状态机向监听会话主动冒泡闲聊（移植自 fat-fish ProactiveSpeaker）。', group: 'world:qqbot', prefix: 'worlds.qqbot.proactive.', topOnly: false },
-      { id: 'qzone', title: 'QQ空间', description: 'QQ 空间动态发布、自动冒泡与评论回复。', group: 'world:qqbot', prefix: 'worlds.qqbot.qzone.', topOnly: false },
-      { id: 'group-speak', title: '群聊限速', description: '限制每个群在单位窗口内被 bot 发出的消息总量，防刷屏/死循环。', group: 'world:qqbot', prefix: 'worlds.qqbot.groupSpeak.', topOnly: false },
-      { id: 'anti-loop', title: '防刷/话题结束', description: '统计单会话 bot 连续发言次数与对方静默时长，超限自动收尾。', group: 'world:qqbot', prefix: 'worlds.qqbot.antiLoop.', topOnly: false },
-      { id: 'routine', title: '作息功能', description: '按真实时间切换睡眠/午休/活跃状态，到点播报。', group: 'world:qqbot', prefix: 'worlds.qqbot.routine.', topOnly: false },
-      { id: 'reminder', title: '到点提醒', description: '记下的定时提醒到点自动发到对应会话。', group: 'world:qqbot', prefix: 'worlds.qqbot.reminder.', topOnly: false },
-      { id: 'admin', title: '群管理员', description: '群管理员能力：撤回/@全体/通知/审核进群/头衔/禁言/踢人。', group: 'world:qqbot', prefix: 'worlds.qqbot.admin.', topOnly: false },
-      { id: 'voice', title: '语音收发', description: '对方说话转文字、AI 回复转语音；含 ASR 引擎与模型下载。', group: 'world:qqbot-voice', prefix: '', topOnly: false, status: 'getVoiceState' },
-      { id: 'asr', title: '语音模型', description: 'ASR 引擎与模型下载：sherpa-onnx int8 量化版约 228MB，省内存更快。', group: 'world:qqbot-asr', prefix: '', topOnly: false, status: 'getAsrModelState', extra: 'asr' },
-    ];
-    const activeModulePanels = modulePanels;
-    const toPanelDecl = (m: (typeof modulePanels)[number]): WorldPanelDecl => ({
-      id: m.id,
-      title: m.title,
-      description: m.description,
-      getMethods: [
-        'config',
-        ...(m.id === 'general' ? ['restartConnection', 'getReverseToken'] : []),
-        ...(m.status ? [m.status] : []),
-        ...(m.id === 'voice' ? ['getAsrModelState', 'downloadAsrModel'] : []),
-        ...(m.extra === 'asr' ? ['downloadAsrModel'] : []),
-      ],
-    });
-    // 面板顺序：连接与监听排第一（装完扩展第一件事就是配连接与监听），监听名单排第二，
-    // 其余模块与「实时事件」保持原有相对顺序。
     const panels: WorldPanelDecl[] = [
-      ...activeModulePanels.filter((m) => m.id === 'general').map(toPanelDecl),
-      { id: 'roster', title: '监听名单', description: '当前监听的群与私聊及未读情况。', getMethods: ['getRoster'] },
-      { id: 'listen', title: '连接与监听(新)', description: '按好友/群查看并切换监听；离线时可按号码编辑。', getMethods: ['getListenOverview', 'config', 'restartConnection', 'getReverseToken'] },
-      { id: 'delivery', title: '接收与发送(新)', description: '选择消息投递模式，并按模式编辑专属设置与共通项。', getMethods: ['config'] },
-      { id: 'sense', title: '感知与行动', description: '表情收发、自动拆句、视觉、主动说话、语音收发、群管理员、QQ空间、作息与到点提醒的概览入口。', getMethods: ['config', 'getAsrModelState'] },
+      { id: 'listen', title: '连接与监听', description: '按好友/群查看并切换监听；离线时可按号码编辑。', getMethods: ['getListenOverview', 'config', 'restartConnection', 'getReverseToken'] },
+      { id: 'delivery', title: '接收与发送', description: '选择消息投递模式，并按模式编辑专属设置与共通项。', getMethods: ['config'] },
+      { id: 'sense', title: '感知与行动', description: '表情收发、自动拆句、视觉、主动说话、语音收发、群管理员、QQ空间、作息与到点提醒的概览入口。', getMethods: ['config', 'getVoiceState', 'getAsrModelState'] },
       { id: 'records', title: '事件与记录', description: 'QQ 消息与通知的实时事件流。', getMethods: ['getWakeLogPath'] },
-      ...activeModulePanels.filter((m) => m.id !== 'general').map(toPanelDecl),
-      { id: 'events', title: '实时事件', description: 'QQ 消息与通知的实时流。' },
     ];
     return {
       label: 'QQ 群聊',
@@ -4846,7 +4811,11 @@ export class QQWorld implements World {
             listening: !pausedPrivateIds.includes(id),
           };
         });
+      const conversations = Array.from(this.convs.values(), c => ({
+        address: c.address, label: c.label, kind: c.kind, active: c.active, members: c.members?.size ?? 0,
+      }));
       return {
+        conversations,
         connected: this.connected,
         selfId: this.identity?.selfId ?? null,
         mode: this.config.mode,
@@ -4855,25 +4824,10 @@ export class QQWorld implements World {
         friends,
       };
     }
-    if (panel === 'roster' && method === 'getRoster') {
-      const list = [...this.convs.values()].map((c) => ({
-        address: c.address,
-        label: c.label,
-        kind: c.kind,
-        active: c.active,
-        members: c.members?.size ?? 0,
-        lastMessageAt: c.lastMessageAt ? new Date(c.lastMessageAt).toISOString() : null,
-      }));
-      return { selfId: this.identity?.selfId ?? null, mode: this.config.mode, groups: toIds(this.config.groups), privates: toIds(this.config.privates), convs: list };
-    }
     if (panel === 'records' && method === 'getWakeLogPath') {
       return this.getWakeLogPath();
     }
-    if (panel === 'asr' || panel === 'sense') {
-      if (method === 'getAsrModelState') return this.getAsrModelState();
-      if (method === 'downloadAsrModel') return this.downloadAsrModel();
-    }
-    if (panel === 'voice') {
+    if (panel === 'sense') {
       if (method === 'getVoiceState') return this.getVoiceState();
       if (method === 'getAsrModelState') return this.getAsrModelState();
       if (method === 'downloadAsrModel') return this.downloadAsrModel();
@@ -4888,7 +4842,7 @@ export class QQWorld implements World {
   }
 
   private stream(panel: string, socket: WorldStreamSocket): void {
-    if (panel !== 'events' && panel !== 'records') {
+    if (panel !== 'records') {
       socket.close('no such stream');
       return;
     }
@@ -4898,7 +4852,6 @@ export class QQWorld implements World {
     if (this.host) {
       const qq = this.host.store.range({ source: SOURCE, limit: 20 });
       const recent = qq.sort((a, b) => a.cursor - b.cursor);
-      if (panel !== 'records') recent.reverse();
       for (const e of recent.slice(0, 20)) socket.send(JSON.stringify({ ts: e.ts, type: e.type, senderKey: e.senderKey, text: e.text }));
     }
   }

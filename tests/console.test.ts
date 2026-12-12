@@ -1,0 +1,107 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createRequire } from 'node:module';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { QQWorld } from '../src/world.ts';
+
+const hostRoot = resolve(process.env.CORTICO_ROOT || '../Cortico');
+const hostRequire = createRequire(resolve(hostRoot, 'package.json'));
+const { JSDOM } = hostRequire('jsdom');
+const { createWebUi } = await import(pathToFileURL(resolve(hostRoot, 'src/web/client/ui/index.ts')).href);
+const { default: consoleUi } = await import(pathToFileURL(resolve(process.env.QQ_FINAL_TEST_PACKAGE || '.', 'dist/console.js')).href);
+const settle = () => new Promise<void>(r => setImmediate(r));
+
+test('四个面板用 Cortico 控件完成设置、诊断和事件查看', async t => {
+  const dom = new JSDOM('<body><main></main></body>');
+  const win = dom.window;
+  for (const key of ['window', 'document', 'Node', 'HTMLElement', 'Element', 'AbortController', 'AbortSignal']) {
+    const prior = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { value: win[key], configurable: true });
+    t.after(() => prior ? Object.defineProperty(globalThis, key, prior) : Reflect.deleteProperty(globalThis, key));
+  }
+  const world = new QQWorld({ token: 'test-token', groups: [123,456], pausedGroups: [123], privates: [789], triggerKeywords: ['小鱼','你好'] });
+  const api = world.webUi();
+  const ids = ['listen','delivery','sense','records'];
+  assert.deepEqual(api.panels.map(p => p.id), ids);
+  assert.deepEqual(Object.keys(consoleUi.panels), ids);
+  const root = win.document.querySelector('main');
+  const memo = {get: (_key: string, value: unknown) => value, set() {}};
+  const writes: any[] = [];
+  let requests: string[] = [];
+  let stream: any;
+  let ctrl = new win.AbortController();
+  t.after(() => { ctrl.abort(); dom.window.close(); });
+  const mount = async (id: string) => {
+    ctrl.abort();
+    ctrl = new win.AbortController();
+    const ui = createWebUi({doc:win.document, memo, overlayHost:win.document.body, signal:ctrl.signal});
+    root.replaceChildren();
+    requests = [];
+    consoleUi.panels[id].mount({root, ui, memo, signal:ctrl.signal, language:'zh',
+      invoke: async (method: string, args: unknown[] = []) => {
+        requests.push(method);
+        if (method === 'getVoiceState') return { ttsReady: 'ready' };
+        if (method === 'getAsrModelState') return { engine:'funasr', modelPresent:true, download:{phase:'idle',log:['测试下载日志']} };
+        if (method === 'downloadAsrModel') return '已校验';
+        return api.invoke!(id, method, args);
+      },
+      setConfig: async (group: string, patch: object) => { writes.push({group,patch}); },
+      stream: (callbacks: any) => {stream = callbacks; return {dispose() {}};},
+    });
+    await settle();
+  };
+  const select = (tag: string, text: string) => {
+    const node = [...root.querySelectorAll(tag)].find((el: any) => el.textContent.includes(text));
+    assert.ok(node, text);
+    return node as HTMLElement;
+  };
+  const change = (el: HTMLInputElement, value: string) => {
+    el.value = value;
+    el.dispatchEvent(new win.Event('change', {bubbles:true}));
+  };
+
+  await mount('listen');
+  assert.equal(requests.includes('getReverseToken'), false);
+  select('button','查看当前反向连接 Token').click(); await settle();
+  assert.equal(root.querySelector('code').textContent, 'test-token');
+  select('button','隐藏').click();
+  assert.equal(root.querySelector('code'), null);
+  assert.equal(root.querySelector('input[type=password]').value, 'test-token');
+  const bulk = select('summary','批量编辑监听名单').closest('details')!;
+  const [groups,privates] = bulk.querySelectorAll('textarea');
+  groups.value = '123，666';
+  privates.value = '';
+  select('button','保存两个名单').click(); await settle();
+  assert.deepEqual(writes.at(-1).patch, {'worlds.qqbot.groups':'123 666','worlds.qqbot.pausedGroups':'123',
+    'worlds.qqbot.privates':'','worlds.qqbot.pausedPrivates':''});
+
+  await mount('delivery');
+  const keywords = [...root.querySelectorAll('textarea')].find((el: any) => el.value === '小鱼\n你好');
+  assert.ok(keywords);
+  change(keywords, '小鱼\n收到'); await settle();
+  assert.deepEqual(writes.at(-1), {group:'world:qqbot',patch:{'worlds.qqbot.triggerKeywords':'小鱼\n收到'}});
+  const zone = root.querySelector('input[placeholder="Asia/Shanghai"]');
+  change(zone, 'Asia/Kathmandu');
+  assert.deepEqual(writes.at(-1).patch, {'worlds.qqbot.timezone':'Asia/Kathmandu'});
+
+  await mount('sense');
+  select('button','语音收发').click(); await settle();
+  const download = select('button','下载/校验 ASR 模型');
+  assert.equal(download.closest('[hidden]'), null);
+  download.click(); await settle();
+  assert.ok(requests.includes('downloadAsrModel'));
+  select('button','刷新状态').click(); await settle();
+  assert.match(root.textContent, /测试下载日志/);
+  assert.match(root.textContent, /ready/);
+  for (const tab of root.querySelectorAll('[role=tab]')) {
+    tab.click(); await settle();
+    assert.doesNotMatch(root.querySelector('[role=tabpanel]').textContent, /设置失败/);
+  }
+
+  await mount('records');
+  const original = '【QQ群 测试群（群号 123） 2026-12-12T12:00:00+08:00】用户：正文';
+  stream.message(JSON.stringify({type:'qq.message',text:original,senderKey:'group:123'}));
+  select('label','显示事件原文').querySelector('input')!.click();
+  assert.equal(root.querySelector('td.sense-events-text').textContent, original);
+});

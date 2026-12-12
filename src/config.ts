@@ -637,9 +637,9 @@ export const QQ_CONFIG_GROUP: ConfigGroup = {
       'worlds.qqbot.replyMaxGapSec': { type: 'integer', title: '可引用原消息的最长间隔（秒）', 'x-hot': true, minimum: 0, description: '默认 600 秒。0 表示不限制时间，仍只使用本次运行保存的最近 2000 条本地快照。' },
       'worlds.qqbot.mentionOnlyGroups': { type: 'string', title: '仅接收点名提醒的群', 'x-hot': true, description: '填写普通监听名单外的群号。仅接收 @机器人、正文包含唤醒关键词或戳机器人的文字提醒，不授权发言。主动查收和暂停期间忽略。留空关闭。' },
       'worlds.qqbot.groups': { type: 'string', title: '监听群', 'x-hot': true, description: '监听的群号，用空格或逗号分隔；空=不监听任何群（白名单模式，与私聊一致）。改完即时生效，不用重启。' },
-      'worlds.qqbot.pausedGroups': { type: 'string', title: '暂停监听的群', 'x-hot': true, 'x-hidden': true, description: '已加入监听目录但暂时取消监听的群；由「连接与监听(新)」页维护。' } as any,
+      'worlds.qqbot.pausedGroups': { type: 'string', title: '暂停监听的群', 'x-hot': true, 'x-hidden': true, description: '已加入监听目录但暂时取消监听的群；由「连接与监听」页维护。' } as any,
       'worlds.qqbot.privates': { type: 'string', title: '监听私聊', 'x-hot': true, description: '监听的私聊对方 QQ 号，用空格或逗号分隔。改完即时生效，不用重启。' },
-      'worlds.qqbot.pausedPrivates': { type: 'string', title: '暂停监听的私聊', 'x-hot': true, 'x-hidden': true, description: '已加入监听目录但暂时取消监听的私聊 QQ；由「连接与监听(新)」页维护。' } as any,
+      'worlds.qqbot.pausedPrivates': { type: 'string', title: '暂停监听的私聊', 'x-hot': true, 'x-hidden': true, description: '已加入监听目录但暂时取消监听的私聊 QQ；由「连接与监听」页维护。' } as any,
       'worlds.qqbot.receiveMode': {
         type: 'string', title: '消息接收模式', enum: ['hybrid', 'batch', 'active', 'passive'], 'x-hot': false,
         description: 'hybrid=混合（默认），私聊/@自己/戳自己实时投递，其余主动查收；batch=批量投递，分流规则同 hybrid，普通群消息先存每群独立上限的未读箱，满上限后固定延迟推送、未满则按沉默时间推送（@自己/私聊/戳自己/唤醒词仍实时，唤醒时一次推完全部积压；未读箱里已手动读过的不会重复投递；缓冲随未读箱保存，重启后继续计时）；active=主动查收，私聊、群聊、@、戳一戳和空间评论只存未读箱，不逐条唤醒；passive=被动投递，沿用原自动投递行为。主动模式同时暂停随机主动闲聊和空间自动发帖/回复；明确设置的闹钟仍生效。未读箱没有默认定时唤醒，可由 bot 通过 qq_inbox 预约一次查收提醒。改完重启扩展。',
