@@ -546,42 +546,38 @@ const listenPanel: WebUiPanel = {
     const status = ui.msgline('加载监听状态…');
     const host = document.createElement('div');
     host.className = 'listen-stage';
-    let refreshOverview = () => { /* 首次 load 后赋值 */ };
     const toolbar = ui.rowbar();
     toolbar.appendChild(ui.button('刷新', { size: 'sm', onClick: () => void load() }));
     page.append(toolbar, status, host);
     ctx.root.appendChild(page);
 
     const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
-    const save = (patch: Record<string, string>, label: string) => {
+    const save = async (patch: Record<string, string>, label: string) => {
+      if (host.inert) return;
+      host.inert = true;
+      toolbar.inert = true;
       status.textContent = `正在保存${label}…`;
       status.classList.remove('bad');
-      return ctx.setConfig('world:qqbot', patch).then(
-        () => {
-          status.textContent = `${label}已保存 ✓ 即时生效`;
-          status.classList.remove('bad');
-        },
-        (e: unknown) => {
-          status.textContent = `${label}保存失败：${errText(e)}`;
-          status.classList.add('bad');
-        },
-      );
+      try {
+        await ctx.setConfig('world:qqbot', patch);
+        await load();
+      } catch (e) {
+        // 回读服务端名单，撤销控件的乐观更新。
+        await load();
+        status.textContent = `${label}保存失败：${errText(e)}`;
+        status.classList.add('bad');
+      } finally {
+        host.inert = false;
+        toolbar.inert = false;
+      }
     };
 
     const render = (data: ListenOverview) => {
       host.replaceChildren();
-      if (!data.connected) {
-        host.className = 'listen-stage is-empty';
-        status.textContent = 'OneBot 未连接。';
-        status.classList.remove('bad');
-        host.appendChild(ui.placeholder(
-          'OneBot 未连接。请先在「连接与监听」里连接 SnowLuma 或 NapCat；连接成功后这里会显示监听目录里的好友和群。',
-        ));
-        return;
-      }
-
       host.className = 'listen-stage is-ready';
-      status.textContent = `已连接（QQ ${data.selfId ?? '—'}）：监听目录中有 ${data.friends.length} 个好友、${data.groups.length} 个群。`;
+      status.textContent = data.connected
+        ? `已连接（QQ ${data.selfId ?? '—'}）：监听目录中有 ${data.friends.length} 个好友、${data.groups.length} 个群。`
+        : 'OneBot 未连接，可以先按 QQ 号编辑监听目录。';
       status.classList.remove('bad');
       const grid = ui.h('div', 'listen-grid');
 
@@ -607,11 +603,7 @@ const listenPanel: WebUiPanel = {
             const merged = [...new Set([...readIds(), ...ids])];
             const pausedKey = key === 'worlds.qqbot.groups' ? 'worlds.qqbot.pausedGroups' : 'worlds.qqbot.pausedPrivates';
             const paused = readPaused().filter((id) => !ids.includes(id));
-            void save({ [key]: merged.join(' '), [pausedKey]: paused.join(' ') }, label).then(() => {
-              input.value = '';
-              wrap.style.display = 'none';
-              refreshOverview();
-            });
+            void save({ [key]: merged.join(' '), [pausedKey]: paused.join(' ') }, label);
           },
         });
         const cancel = ui.button('取消', { size: 'sm', onClick: () => { wrap.style.display = 'none'; } });
@@ -633,11 +625,7 @@ const listenPanel: WebUiPanel = {
               return;
             }
             const merged = [...new Set([...(data.mentionGroups || []).map((x) => x.id), ...ids])];
-            void save({ 'worlds.qqbot.mentionOnlyGroups': merged.join(' ') }, '仅接收点名提醒的群').then(() => {
-              input.value = '';
-              wrap.style.display = 'none';
-              refreshOverview();
-            });
+            void save({ 'worlds.qqbot.mentionOnlyGroups': merged.join(' ') }, '仅接收点名提醒的群');
           },
         });
         const cancel = ui.button('取消', { size: 'sm', onClick: () => { wrap.style.display = 'none'; } });
@@ -684,7 +672,7 @@ const listenPanel: WebUiPanel = {
               void save({
                 'worlds.qqbot.privates': rest.map((x) => x.id).join(' '),
                 'worlds.qqbot.pausedPrivates': rest.filter((x) => !x.listening).map((x) => x.id).join(' '),
-              }, '私聊目录').then(() => refreshOverview());
+              }, '私聊目录');
             },
           });
           del.classList.add('listen-del-btn');
@@ -740,7 +728,7 @@ const listenPanel: WebUiPanel = {
               void save({
                 'worlds.qqbot.groups': rest.map((x) => x.id).join(' '),
                 'worlds.qqbot.pausedGroups': rest.filter((x) => !x.listening).map((x) => x.id).join(' '),
-              }, '群目录').then(() => refreshOverview());
+              }, '群目录');
             },
           });
           del.classList.add('listen-del-btn');
@@ -763,8 +751,7 @@ const listenPanel: WebUiPanel = {
             variant: 'danger',
             onClick: () => {
               const rest = (data.mentionGroups || []).filter((x) => x.id !== m.id);
-              void save({ 'worlds.qqbot.mentionOnlyGroups': rest.map((x) => x.id).join(' ') }, '仅接收点名提醒的群')
-                .then(() => refreshOverview());
+              void save({ 'worlds.qqbot.mentionOnlyGroups': rest.map((x) => x.id).join(' ') }, '仅接收点名提醒的群');
             },
           });
           del.classList.add('listen-del-btn');
@@ -790,7 +777,6 @@ const listenPanel: WebUiPanel = {
       }
     };
 
-    refreshOverview = () => { void load(); };
 
     // 监听开关下方的连接区：左侧教程/重启/模式和两种连接方式说明，右侧按模式切换参数；时间设置已移到投递共通设置。
     const MODE_KEY = 'worlds.qqbot.mode';
@@ -1600,6 +1586,7 @@ const deliveryPanel: WebUiPanel = {
         imageAttachBlock,
         autoVideoBlock,
         dropNoiseBlock,
+        toggleBlock('worlds.qqbot.ambiguousGroupPokeIsSelf', '不明确的群戳按自戳处理'),
         forwardLimitBlock,
         intervalBlock,
         gapBlock,
@@ -1610,6 +1597,7 @@ const deliveryPanel: WebUiPanel = {
       }
       for (const block of [
         sendTitle,
+        inlineToggleBlock('worlds.qqbot.sendEndsTurn', 'QQ 发送后结束本轮', '关闭后可先发进度再继续任务。重启后生效。'),
         privateRedirectBlock,
         mergeForwardBlock,
         imageDirBlock,
@@ -1718,10 +1706,12 @@ const VOICE_PROVIDER_ENABLED = 'worlds.qqbot.voice.provider';
 const ASR_GROUP = 'world:qqbot-asr';
 const ASR_MODE_KEY = 'worlds.qqbot.asr.mode';
 const ASR_MODE_LABELS: Record<string, string> = {
+  off: '关闭共享 ASR 引擎',
   local: 'local',
   cloud: 'cloud',
 };
 const ASR_MODE_NOTES: Record<string, string> = {
+  off: '保留旧版关闭配置。视频不转写，语音消息仍可按设置走协议端识别或音频附件。',
   local: '由扩展自动拉起本地 ASR 侧车，默认 FunASR；也可切 sherpaOnnx 省内存。',
   cloud: '调用 OpenAI 兼容的远程转写端点，需要网址、密钥变量和模型名。',
 };
@@ -2445,12 +2435,12 @@ const sensePanel: WebUiPanel = {
             if (asrModeDef) {
               asrModeRow.appendChild(fieldFor(asrModeDef, (v) => renderAsrMode(String(v))));
             }
-            appendField(asrModeRow, 'worlds.qqbot.voice.audioFallback');
+            appendField(asrMaster, 'worlds.qqbot.voice.audioFallback');
             asrLeft.append(asrModeRow, asrTools);
             asrRight.appendChild(asrNotes);
             asrCols.append(asrLeft, asrRight);
             asrBody.append(asrHead, asrCols, asrFields);
-            renderAsrMode(values[ASR_MODE_KEY] === 'cloud' ? 'cloud' : 'local');
+            renderAsrMode(String(values[ASR_MODE_KEY] ?? 'local'));
           }
           asrBox.append(asrMaster, asrBody);
           asrBoxSlot = asrBox;

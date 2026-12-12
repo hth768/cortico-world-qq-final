@@ -229,21 +229,18 @@ export class QZonePoster {
       return { ok: false, error: e instanceof Error ? e.message : '无法读取附图' };
     }
     const ugcRight = this.resolveUgcRight(opts.permission, this.cfg.permission);
-    const rawUins = opts.permissionUins ?? this.cfg.permissionUins;
-    const targetUins = String(rawUins ?? '')
-      .split(/[\s,，;；、]+/)
-      .map((s) => s.trim())
-      .filter((s) => validUin(s))
-      .map((s) => Number(s));
-    if ((ugcRight === 16 || ugcRight === 128) && targetUins.length === 0) {
-      return { ok: false, error: '当前可见权限是“指定人/黑名单”，请先在控制台填写 QQ 号列表。' };
+    if (ugcRight === undefined) return { ok: false, error: '动态可见权限无效，请检查后再发送。' };
+    const targeted = ugcRight === 16 || ugcRight === 128;
+    const entries = String(opts.permissionUins ?? this.cfg.permissionUins ?? '').trim().split(/[\s,，;；、]+/).filter(Boolean);
+    if (targeted && (!entries.length || entries.some(id => !validUin(id)))) {
+      return { ok: false, error: '指定人或黑名单需要完整有效的 QQ 号列表，请检查后再发送。' };
     }
     const params: Record<string, unknown> = {
       content, images,
       // NapCat/SnowLuma 的 send_qzone_msg 用 ugc_right（仅 1/4/16/64/128 合法）；旧的 'qzone.publish' + visible.type(2/8 非法) 会被拒。
       ugc_right: ugcRight,
     };
-    if (ugcRight === 16 || ugcRight === 128) params.target_uins = targetUins;
+    if (targeted) params.target_uins = [...new Set(entries.map(Number))];
     if (opts.topic) params.topic = opts.topic;
     let raw: unknown;
     try {
@@ -259,21 +256,13 @@ export class QZonePoster {
   }
 
   /** 解析可见权限：优先用调用方传入的 ugc_right 数字；否则按配置字符串语义映射。 */
-  private resolveUgcRight(permArg: unknown, cfgPerm: unknown): number {
-    const valid = new Set([1, 4, 16, 64, 128]);
-    const map = (v: unknown): number => {
-      if (typeof v === 'number' && valid.has(v)) return v;
-      if (typeof v === 'string') {
-        switch (v) {
-          case 'owner': return 64; // 仅自己
-          case 'friend':
-          case 'admin': return 4;  // 好友
-          default: return 1;       // all / 其它 → 公开
-        }
-      }
-      return 1;
-    };
-    return permArg !== undefined && permArg !== null ? map(permArg) : map(cfgPerm);
+  private resolveUgcRight(permArg: unknown, cfgPerm: unknown): number | undefined {
+    const value = permArg ?? cfgPerm;
+    if (value === 'all') return 1;
+    if (value === 'owner') return 64;
+    if (value === 'friend' || value === 'admin') return 4;
+    const right = Number(value);
+    return [1, 4, 16, 64, 128].includes(right) ? right : undefined;
   }
 
   private postOwner(tid: string, explicit: unknown): { uin?: number; error?: string } {

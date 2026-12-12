@@ -104,6 +104,8 @@ export interface QQWorldConfig {
   alwaysDirectPrivate: boolean;
   /** 群聊里戳 bot 自己时，按 @ 唤醒逻辑处理（防抖、清 batch、固定接管）。默认关闭。 */
   groupPokeWake: boolean;
+  ambiguousGroupPokeIsSelf: boolean;
+  sendEndsTurn: boolean;
   /** 群成员加入/退出直接投递；关闭时仍进未读箱。默认关闭。 */
   directMemberEvents: boolean;
   historyBackfillLimit: number;
@@ -391,6 +393,8 @@ export const QQ_DEFAULTS: QQWorldConfig = {
   replyWake: false,
   alwaysDirectPrivate: false,
   groupPokeWake: false,
+  ambiguousGroupPokeIsSelf: false,
+  sendEndsTurn: true,
   directMemberEvents: false,
   historyBackfillLimit: 0,
   inputMinIntervalSec: 0,
@@ -679,6 +683,8 @@ export const QQ_CONFIG_GROUP: ConfigGroup = {
       'worlds.qqbot.triggerKeywords': { type: 'string', title: '混合模式唤醒关键词', 'x-hot': true, description: '用逗号或换行分隔，大小写不敏感，只匹配消息正文。留空关闭关键词唤醒。' },
       'worlds.qqbot.replyWake': { type: 'boolean', title: '引用自己时唤醒', 'x-hot': true, description: '混合模式下引用本扩展已记录的自发消息时实时投递。' },
       'worlds.qqbot.alwaysDirectPrivate': { type: 'boolean', title: '私聊始终直投', 'x-hot': true, description: '开启后，监听名单内的私聊消息、私聊通知及实时窗口内补收的私聊直接投递。默认按接收模式分流；过旧的补收仍只进未读箱。' },
+      'worlds.qqbot.ambiguousGroupPokeIsSelf': { type: 'boolean', title: '不明确的群戳按自戳处理', 'x-hot': true, description: '群戳缺少 sender_id 且目标与发起人相同时，默认沿用戳 bot 的处理。开启后按群友戳自己显示和投递。' },
+      'worlds.qqbot.sendEndsTurn': { type: 'boolean', title: 'QQ 发送后结束本轮', 'x-hot': false, description: '默认开启。关闭后，bot 可用 qq_send 发进度消息，再继续当前任务。保存并重启后生效。' },
       'worlds.qqbot.groupPokeWake': { type: 'boolean', title: '群聊戳 bot 视为唤醒', 'x-hot': true, description: '开启后，群里戳 bot 自己按 @ 唤醒逻辑处理：按发送者防抖、一次推完当前 batch 积压与 notice、取消满计时，并按 followWindowMinutes 进入固定接管。默认关闭。' },
       'worlds.qqbot.directMemberEvents': { type: 'boolean', title: '群成员加入/退出直投', 'x-hot': true, description: '开启后，群成员加入/退出直接投递为 qq.member 事件；关闭时仍进入未读箱（active 模式同样适用本开关）。默认关闭。' },
       'worlds.qqbot.historyBackfillLimit': { type: 'integer', title: '群聊唤醒附带新近消息', minimum: 0, maximum: 50, 'x-hot': true, description: '每次唤醒附带上次投递以来最多多少条群聊正文，0默认关闭，建议20；超出部分明确提示省略条数。' },
@@ -804,6 +810,8 @@ export const QQ_PATCH_KEYS: string[] = [
   'replyWake',
   'alwaysDirectPrivate',
   'groupPokeWake',
+  'ambiguousGroupPokeIsSelf',
+  'sendEndsTurn',
   'directMemberEvents',
   'historyBackfillLimit',
   'inputMinIntervalSec',
@@ -855,7 +863,7 @@ export const QQ_PATCH_KEYS: string[] = [
     type: 'string', title: '实现方式', enum: voiceProviderIds(), 'x-hot': false,
     description: '语音供应商（实现方式）：下拉项由 voice.ts 注册的供应商动态生成。native=OneBot 原生 translate_record/tts（零依赖）；breeze=Breeze TTS（需基址、密钥变量和音色 ID）；custom=用配置页填写的模型网址+API Key 对接远程 OpenAI 兼容音频服务；local=本地/自建模型（免 API Key，慢推理可加超时，支持额外参数做声音克隆/设计，如 VoxCPM2 经 vLLM-Omni）；voxcpm=本地 VoxCPM2 TTS 服务（自有接口，音色用自然语言描述，免 API Key，收语音回退 native 识别）。新增供应商只需在 voice.ts 用 registerVoiceProvider 注册。',
   },
-  'worlds.qqbot.voice.asr': { type: 'boolean', title: '收语音转文字', 'x-hot': false, description: '收语音转文字总开关。关闭后不做 ASR；开启后按「语音识别（ASR）」里选的 local/cloud 转写。' },
+  'worlds.qqbot.voice.asr': { type: 'boolean', title: '收语音转文字', 'x-hot': false, description: '控制收到的语音消息是否转写。音频附件回退和视频音轨识别分别由各自设置控制。' },
   'worlds.qqbot.voice.tts': { type: 'boolean', title: '允许主模型发语音', 'x-hot': false, description: '开启后，主模型可在 qq_send 中将 voice 设为 true，把回复合成为语音；是否发语音由主模型结合上下文直接决定。' },
   'worlds.qqbot.voice.audioFallback': { type: 'boolean', title: 'ASR 失败回退音频', 'x-hot': false, description: 'ASR 取不到文字时，把音频作为 blob 丢给多模态模型听（需模型支持 audio/wav）。' },
   'worlds.qqbot.voice.voiceBaseUrl': { type: 'string', title: '语音模型网址', 'x-hot': false, description: 'Breeze 填 /text-to-speech 前的基址（含服务所需版本路径）。custom / local 填OpenAI 兼容音频端点基址。远程如 https://open.bigmodel.cn/api/paas/v4 或 https://api.openai.com/v1；本地如 http://localhost:8000/v1（VoxCPM2 经 vLLM-Omni）。ASR 走 {网址}/audio/transcriptions，TTS 走 {网址}/audio/speech。' },
@@ -885,7 +893,7 @@ export const QQ_ASR_GROUP: ConfigGroup = {
     description: '语音收发（收语音）用同一套识别引擎，只在此处配置一次。总开关是「语音收发」里的「收语音转文字」；开启后按 local/cloud 转写。默认 local + funasr（SenseVoiceSmall，中文更准，自动从 ModelScope 下载）；可切 228MB 的 sherpa-onnx 版（int8 量化，更省内存更快，已接入）——先在控制台「语音收发」的语音识别区点「下载」拉取模型，再切引擎。改完需重启生效。',
     properties: {
     'worlds.qqbot.asr.mode': {
-      type: 'string', title: 'ASR 模式', enum: ['local', 'cloud'], 'x-hot': true,
+      type: 'string', title: 'ASR 模式', enum: ['local', 'cloud', 'off'], 'x-hot': true,
       description: "'local'=本地侧车（默认 funasr，由扩展自动拉起）；'cloud'=远程 OpenAI 兼容转写端点。总开关见「语音收发」的「收语音转文字」；关闭后不再转写。",
     },
     'worlds.qqbot.asr.localEngine': {
@@ -962,6 +970,8 @@ export function normalizeConfig(raw: QQConfigSection): QQWorldConfig {
   if (typeof c.replyWake !== 'boolean') c.replyWake = QQ_DEFAULTS.replyWake;
   c.alwaysDirectPrivate = c.alwaysDirectPrivate === true;
   if (typeof c.groupPokeWake !== 'boolean') c.groupPokeWake = QQ_DEFAULTS.groupPokeWake;
+  c.ambiguousGroupPokeIsSelf = c.ambiguousGroupPokeIsSelf === true;
+  c.sendEndsTurn = c.sendEndsTurn !== false;
   if (typeof c.directMemberEvents !== 'boolean') c.directMemberEvents = QQ_DEFAULTS.directMemberEvents;
   c.historyBackfillLimit = typeof c.historyBackfillLimit === 'number' && Number.isFinite(c.historyBackfillLimit)
     ? Math.max(0, Math.min(50, Math.floor(c.historyBackfillLimit))) : QQ_DEFAULTS.historyBackfillLimit;
@@ -1087,7 +1097,8 @@ export function normalizeConfig(raw: QQConfigSection): QQWorldConfig {
   if (typeof q.tickSec !== 'number') q.tickSec = QQ_DEFAULTS.qzone.tickSec;
   if (typeof q.chancePerTick !== 'number') q.chancePerTick = QQ_DEFAULTS.qzone.chancePerTick;
   if (typeof q.dailyQuota !== 'number') q.dailyQuota = QQ_DEFAULTS.qzone.dailyQuota;
-  if (typeof q.permission !== 'number') q.permission = QQ_DEFAULTS.qzone.permission;
+  // 无效值交给发帖校验，避免把受限权限悄悄改成公开。
+  q.permission = Number(q.permission);
   if (typeof q.permissionUins !== 'string') q.permissionUins = '';
   if (q.imageMode !== 'none' && q.imageMode !== 'recent') q.imageMode = 'none' as const;
   if (!q.autoReplyComments || q.autoReplyComments === QQ_DEFAULTS.qzone.autoReplyComments) {
@@ -1155,13 +1166,8 @@ export function normalizeConfig(raw: QQConfigSection): QQWorldConfig {
   const ac = c.asr = c.asr && typeof c.asr === 'object'
     ? Object.assign(c.asr, { ...QQ_DEFAULTS.asr, ...c.asr })
     : { ...QQ_DEFAULTS.asr };
-  const asrWasOff = ac.mode === 'off';
-  if (ac.mode !== 'cloud' && ac.mode !== 'local') ac.mode = 'local';
-  if (asrWasOff) {
-    // 旧版用 asr.mode=off 表示关闭；新模型把总开关统一到 voice.asr。
-    ac.mode = 'local';
-    vc.asr = false;
-  }
+  // 旧版 off 仍禁用共享 ASR 引擎（含视频）；语音消息继续遵守自己的收音与回退设置。
+  if (!['off', 'cloud', 'local'].includes(ac.mode)) ac.mode = 'local';
   if (typeof ac.localEngine !== 'string' || !ac.localEngine) ac.localEngine = 'funasr';
   if (typeof ac.localModelPath !== 'string') ac.localModelPath = '';
   if (typeof ac.localVenv !== 'string') ac.localVenv = '';

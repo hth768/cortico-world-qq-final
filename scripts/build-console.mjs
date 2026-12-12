@@ -16,7 +16,6 @@ function loadEsbuild() {
     resolve(__dirname, '../../../Cortico/node_modules/esbuild'),
     resolve(__dirname, '../../../../node_modules/esbuild'),
     resolve(__dirname, '../../Cortico/node_modules/esbuild'),
-    'D:/Coopanion/resources/app/node_modules/esbuild',
     'D:/testing/Cortico/node_modules/esbuild',
   ];
   for (const c of candidates) {

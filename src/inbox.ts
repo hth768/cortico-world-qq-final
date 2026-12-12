@@ -10,17 +10,16 @@ export type InboxItem = InboxPayload & { id: number; address: string; receivedAt
 export const INBOX_LIMITS = { perConversation: 200, total: 2000, bytes: 16 * 1024 * 1024, entryBytes: 256 * 1024, ageMs: 7 * 86400_000 };
 
 /** 群戳缺少 sender_id 时，部分协议端把被戳的 bot 回显为发起人。 */
-export function pokeTarget(ev: OneBotMessage, selfId: number) {
+export function pokeTarget(ev: OneBotMessage, selfId: number, ambiguousGroupPokeIsSelf = false) {
   const poker = Number(ev.sender_id) || Number(ev.user_id) || 0;
   const rawTarget = Number(ev.target_id) || 0;
-  // 群聊缺少 sender_id 时，NapCat 仍可能把 target 回显成发起者；按需求优先保证
-  // 「群友戳自己」显示正确，因此不再要求群事件必须带 sender_id。
-  const selfPoke = poker > 0 && poker !== selfId && rawTarget === poker;
+  const ambiguous = !!ev.group_id && !Number(ev.sender_id);
+  const selfPoke = poker > 0 && poker !== selfId && rawTarget === poker && (!ambiguous || ambiguousGroupPokeIsSelf);
   const pokeeIsBot = !selfPoke && (rawTarget === 0 || rawTarget === selfId || rawTarget === poker);
   return { poker, rawTarget, selfPoke, pokeeIsBot };
 }
 
-export function shouldQueue(mode: ReceiveMode, ev: OneBotMessage, selfId: number, wake: { keywords?: string[]; replyToSelf?: boolean; alwaysDirectPrivate?: boolean } = {}): boolean {
+export function shouldQueue(mode: ReceiveMode, ev: OneBotMessage, selfId: number, wake: { keywords?: string[]; replyToSelf?: boolean; alwaysDirectPrivate?: boolean; ambiguousGroupPokeIsSelf?: boolean } = {}): boolean {
   if (wake.alwaysDirectPrivate && (ev.message_type === 'private' || (ev.post_type === 'notice' && !ev.group_id))) return false;
   if (mode === 'passive') return false;
   if (mode === 'active') return true;
@@ -36,7 +35,7 @@ export function shouldQueue(mode: ReceiveMode, ev: OneBotMessage, selfId: number
     return !(at || keyword || wake.replyToSelf);
   }
   if (ev.notice_type === 'notify' && ev.sub_type === 'poke') {
-    return !pokeTarget(ev, selfId).pokeeIsBot;
+    return !pokeTarget(ev, selfId, wake.ambiguousGroupPokeIsSelf).pokeeIsBot;
   }
   return true;
 }

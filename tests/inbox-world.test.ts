@@ -78,7 +78,7 @@ test('群聊自己戳自己显示戳了自己；戳 bot 开关默认关、开启
   assert.equal(passive.events[0].type, 'qq.poke');
   assert.match(passive.events[0].text, /23456 戳了自己一下（被戳者=发起者本人）/);
 
-  const passiveNoSender = fixture(t, 'passive');
+  const passiveNoSender = fixture(t, 'passive', { ambiguousGroupPokeIsSelf: true });
   await passiveNoSender.deliver({ post_type: 'notice', notice_type: 'notify', sub_type: 'poke',
     self_id: 10001, group_id: 12345, user_id: 23456, target_id: 23456 });
   assert.equal(passiveNoSender.events[0].type, 'qq.poke');
@@ -103,8 +103,8 @@ test('群聊自己戳自己显示戳了自己；戳 bot 开关默认关、开启
   assert.equal(on.world.inbox.summary().total, 0);
 });
 test('批量模式按同一套目标识别规则分流群戳', async t => {
-  for (const [target, sender, wakes] of [[23456, undefined, false], [undefined, undefined, true], [23456, 23456, false], [34567, 23456, false]] as const) {
-    const f = fixture(t, 'batch', { groupPokeWake: true });
+  for (const [target, sender, wakes, preferSelf] of [[23456, undefined, false, true], [23456, undefined, true], [undefined, undefined, true], [23456, 23456, false], [34567, 23456, false]] as const) {
+    const f = fixture(t, 'batch', { groupPokeWake: true, ambiguousGroupPokeIsSelf: !!preferSelf });
     await f.deliver(message(1));
     await f.deliver({ post_type: 'notice', notice_type: 'notify', sub_type: 'poke',
       self_id: 10001, group_id: 12345, user_id: 23456, sender_id: sender, target_id: target });
@@ -1518,4 +1518,45 @@ test('自动视频限监听群和实时消息，明确拒绝才回退群文件�
     assert.equal(count, 1);
     assert.deepEqual(calls, reason === 'paused' ? [] : reason.startsWith('[') ? ['send_group_msg', 'upload_group_file'] : ['send_group_msg']);
   }
+});
+
+test('发送侧按配置结束或继续回合，提示词和工具元数据一致', async t => {
+  for (const setting of [undefined, true, false]) {
+    const f = fixture(t, 'hybrid', { sendEndsTurn: setting });
+    const tool = f.world.tools().find((v: any) => v.name === 'qq_send');
+    assert.equal(tool.endsTurn, setting !== false);
+    assert.match(tool.description, setting === false ? /继续当前任务/ : /结束本轮/);
+    assert.match(f.world.envPromptVars()['qq.sendBehavior'], setting === false ? /继续本轮任务/ : /结束本轮/);
+    const schema = await f.world.invoke('delivery', 'config', ['world:qqbot', '', false]);
+    assert.equal(schema.values['worlds.qqbot.sendEndsTurn'], setting !== false);
+  }
+});
+
+test('空间指定人、黑名单校验完整列表，公开发帖忽略名单', async t => {
+  const qzone = { ...structuredClone(QQ_DEFAULTS.qzone), enabled: true, permission: 128, permissionUins: '12345，bad' };
+  const f = fixture(t, 'passive', { qzone });
+  const sent: any[] = [];
+  f.world.driver.callApi = async (_: string, params: any) => { sent.push(params); return {}; };
+  f.world.initQzone();
+  const post = (opts: any) => f.world.qzone.post({ content: '测试', images: [], ...opts });
+  assert.equal((await post({})).ok, false);
+  assert.equal((await post({permission:16, permissionUins:''})).ok, false);
+  assert.equal((await post({permission:17})).ok, false);
+  assert.equal(sent.length, 0);
+  for (const permission of [16, 128]) {
+    assert.equal((await post({ permission, permissionUins:'12345，23456 12345' })).ok, true);
+    assert.deepEqual(sent.at(-1).target_uins, [12345, 23456]);
+    assert.equal(sent.at(-1).ugc_right, permission);
+  }
+  assert.equal((await post({ permission:1 })).ok, true);
+  assert.ok(!('target_uins' in sent.at(-1)));
+});
+
+test('关闭语音消息转写仍可收到音频附件', async t => {
+  const voice = { ...QQ_DEFAULTS.voice, enabled: true, asr:false, audioFallback:true };
+  const f = fixture(t, 'passive', {voice});
+  let decoded = false;
+  f.world.decodeVoice = async () => { decoded = true; return new Uint8Array([1,2,3]); };
+  await f.deliver(message(1, { message: [{type:'record', data:{url:'https://example.org/voice'}}] }));
+  assert.equal(decoded, true);
 });

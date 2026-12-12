@@ -146,6 +146,7 @@ function resolveConfiguredDir(value: string, packageDir: string, fallback = ''):
 
 export class QQWorld implements World {
   readonly id = 'qqbot';
+  private readonly sendEndsTurn: boolean;
   private config: QQWorldConfig = QQ_DEFAULTS;
   /** 由本扩展拉起的本地 ASR 侧车子进程（asr.mode=local 时）；detached，Cortico 退出后可能仍存活 */
   private asrSidecar: ChildProcess | null = null;
@@ -242,6 +243,7 @@ export class QQWorld implements World {
     secret?: (name: string) => string,
   ) {
     this.config = normalizeConfig((config ?? {}) as QQConfigSection);
+    this.sendEndsTurn = this.config.sendEndsTurn;
     this.packageDir = packageDir ?? '';
     this.dataDir = dataDir;
     this.secretResolver = secret;
@@ -481,7 +483,9 @@ export class QQWorld implements World {
 
     // 本地 ASR 侧车作为「共享服务」预热：只有收语音转文字开启且选 local 时才需要。
     // 异步预热，不阻塞启动。
-    if (this.config.voice.enabled && this.config.voice.asr && this.config.asr.mode === 'local') {
+    const needsLocalAsr = (this.config.voice.enabled && this.config.voice.asr)
+      || (this.config.vision.videoEnabled && this.config.vision.videoAudioEnabled);
+    if (needsLocalAsr && this.config.asr.mode === 'local') {
       void this.ensureAsrSidecarAndReady()
         .then((url) => { if (url) this.log.info('[asr-sidecar] 共享侧车已就绪', { url }); })
         .catch((e) => this.log.warn('[asr-sidecar] 预热失败（首次使用时将重试）', { err: String(e) }));
@@ -613,7 +617,7 @@ export class QQWorld implements World {
     const mode = this.config.proactive.mode;
     const out: ProactiveTarget[] = [];
     for (const c of this.convs.values()) {
-      if (!c.active) continue;
+      if (!c.active || !this.isListened(c.kind, c.id)) continue;
       if (mode === 'private' && c.kind !== 'private') continue;
       if (mode === 'group' && c.kind !== 'group') continue;
       const id = String((c as unknown as { id?: string | number }).id ?? '').trim();
@@ -1384,7 +1388,7 @@ export class QQWorld implements World {
     const from = Number(ev.sender_id || ev.user_id);
     if (!this.host || this.stopped || this.host.isPaused?.() || this.config.receiveMode === 'active'
       || !self || self !== this.identity?.selfId || !from || from === self
-      || this.isListened('group', gid) || !toIds(this.config.mentionOnlyGroups).includes(gid)) return;
+      || this.isListened('group', gid) || toIds(this.config.pausedGroups).includes(gid) || !toIds(this.config.mentionOnlyGroups).includes(gid)) return;
     const poke = ev.post_type === 'notice' && ev.notice_type === 'notify' && ev.sub_type === 'poke' && Number(ev.target_id) === self;
     const keywords = keywordList(this.config);
     if (!poke && !(ev.post_type === 'message' && ev.message_type === 'group' && !shouldQueue('hybrid', ev, self, { keywords }))) return;
@@ -1421,7 +1425,7 @@ export class QQWorld implements World {
         const address = `${kind}:${id}`;
         const selfId = Number(this.identity?.selfId ?? ev.self_id) || 0;
         const isPoke = ev.notice_type === 'notify' && ev.sub_type === 'poke';
-        const pokeBot = kind === 'group' && isPoke && pokeTarget(ev, selfId).pokeeIsBot;
+        const pokeBot = kind === 'group' && isPoke && pokeTarget(ev, selfId, this.config.ambiguousGroupPokeIsSelf).pokeeIsBot;
         // 群聊戳 bot 视为唤醒：完全走 @ 的 wake 分组/防抖/清 batch/接管。
         if (pokeBot && this.config.groupPokeWake && await this.groupReceiver.wakeNotice(address, ev)) return;
         // 群成员加入/退出直投开关。
@@ -1429,7 +1433,7 @@ export class QQWorld implements World {
           await this.handleNotice(ev);
           return;
         }
-        if (shouldQueue(this.config.receiveMode, ev, selfId, { alwaysDirectPrivate: this.config.alwaysDirectPrivate })) {
+        if (shouldQueue(this.config.receiveMode, ev, selfId, { alwaysDirectPrivate: this.config.alwaysDirectPrivate, ambiguousGroupPokeIsSelf: this.config.ambiguousGroupPokeIsSelf })) {
           if (['group_upload', 'private_file', 'group_recall', 'friend_recall', 'group_increase', 'group_decrease'].includes(ev.notice_type ?? '') ||
             ev.notice_type === 'notify' && ['poke', 'emoji'].includes(ev.sub_type ?? '')) {
             this.inbox.add(`${kind}:${id}`, { kind: 'notice', event: ev }, Number(ev.self_id) || 0);
@@ -1909,7 +1913,7 @@ export class QQWorld implements World {
             asText = true;
           }
         }
-        if (!asText && url && this.config.voice.enabled && this.config.voice.asr && this.config.voice.audioFallback) {
+        if (!asText && url && (!this.config.voice.enabled || this.config.voice.audioFallback)) {
           const wav = await this.decodeVoice(url);
           if (wav) blobs.push({ bytes: wav, mime: 'audio/wav', name: 'qq-voice', fallbackText: '[语音]' });
         }
@@ -2173,7 +2177,7 @@ export class QQWorld implements World {
       const sub = ev.sub_type;
       const conv = this.ensureConv(ev.group_id ? 'group' : 'private', ev.group_id ?? ev.user_id ?? 0);
       if (sub === 'poke') {
-        const { poker, rawTarget, selfPoke, pokeeIsBot } = pokeTarget(ev, Number(ev.self_id) || this.identity?.selfId || 0);
+        const { poker, rawTarget, selfPoke, pokeeIsBot } = pokeTarget(ev, Number(ev.self_id) || this.identity?.selfId || 0, this.config.ambiguousGroupPokeIsSelf);
         const text = selfPoke
           ? `${conv.label}：${poker} 戳了自己一下（被戳者=发起者本人）`
           : pokeeIsBot
@@ -2292,7 +2296,7 @@ export class QQWorld implements World {
       segmentSec: this.config.vision.videoSegmentSec,
       maxFrames: this.config.vision.videoMaxFrames,
       maxSegments: this.config.vision.videoMaxSegments,
-      audio: this.config.vision.videoAudioEnabled && this.config.voice.enabled && this.config.voice.asr,
+      audio: this.config.vision.videoAudioEnabled && this.config.asr.mode !== 'off',
     }, forwardLabel ? 'error' : 'follow');
     if (!result) {
       this.log.warn('收到视频但下载或保存失败');
@@ -3488,8 +3492,9 @@ export class QQWorld implements World {
       name: 'qq_send',
       tags: ['speak'],
       barrierAfter: true,
-      endsTurn: true,
-      description: '回复 QQ 事件用此工具。一次写完整段，直接发送并结束本轮；按设置拆句。群内私密内容发给 meta.senderPrivate，普通回复发给 meta.conv。',
+      endsTurn: this.sendEndsTurn,
+      description: this.sendEndsTurn ? '回复 QQ 事件用此工具。一次写完整段，直接发送并结束本轮；按设置拆句。群内私密内容发给 meta.senderPrivate，普通回复发给 meta.conv。'
+        : '直接发送 QQ 消息，可在发送后继续当前任务。群内私密内容发给 meta.senderPrivate，普通回复发给 meta.conv。',
       parameters: {
         type: 'object',
         properties: {
@@ -3511,7 +3516,7 @@ export class QQWorld implements World {
         const address = `${target.kind}:${target.id}`;
         const voiceRequested = args.voice === true;
         this._sentThisTurn.add(address); // 标记本轮已对该会话发送，兜底逻辑据此跳过重复发送
-        if (!this.isListened(target.kind, target.id) && !(target.kind === 'private' && this.config.allowPrivateRedirect)) {
+        if (!this.isListened(target.kind, target.id) && !(target.kind === 'private' && this.config.allowPrivateRedirect && !toIds(this.config.pausedPrivates).includes(target.id))) {
           return `该${target.kind === 'group' ? '群' : '私聊'}不在监听名单内，无法发送。请先用控制台加入监听。`;
         }
         const atRaw = Array.isArray(args.at) ? args.at.map((x: unknown) => String(x)) : [];
@@ -3962,7 +3967,7 @@ export class QQWorld implements World {
           content: { type: 'string', description: '【post/reply】动态或评论正文（必填）。' },
           topic: { type: 'string', description: '可选方向提示，如"吐槽最近的天气""介绍一下小明"。' },
           images: { type: 'array', items: { type: 'string' }, description: '【post】附图数组：公开 HTTP(S)、base64://、data:image/...;base64 或 [图片:文件名] / [表情包:文件名]。内联合计最多 8 MiB，不接受任意路径；[] 表示不配图。' },
-          permission: { type: 'number', description: '【post】可见权限 ugc_right，默认 1=公开。' },
+          permission: { type: 'number', description: '【post】省略时使用控制台配置的可见权限。' },
           tid: { type: 'string', description: '【delete/reply/detail】动态 tid（来自 feeds 返回、post 返回或 status 最近列表）。' },
           uin: { type: 'number', description: '【detail/reply】贴主 QQ 号。最近一次 feeds 中能唯一确定时自动补全；其他好友动态请显式传入。' },
           comment_uin: { type: 'number', description: '【reply】父评论作者的 QQ 号（取自 detail）。' },
@@ -4589,9 +4594,9 @@ export class QQWorld implements World {
     const panels: WorldPanelDecl[] = [
       ...activeModulePanels.filter((m) => m.id === 'general').map(toPanelDecl),
       { id: 'roster', title: '监听名单', description: '当前监听的群与私聊及未读情况。', getMethods: ['getRoster'] },
-      { id: 'listen', title: '连接与监听(新)', description: '按好友/群查看并切换监听；未连接 OneBot 时显示空态。', getMethods: ['getListenOverview', 'config', 'restartConnection', 'getReverseToken'] },
+      { id: 'listen', title: '连接与监听(新)', description: '按好友/群查看并切换监听；离线时可按号码编辑。', getMethods: ['getListenOverview', 'config', 'restartConnection', 'getReverseToken'] },
       { id: 'delivery', title: '接收与发送(新)', description: '选择消息投递模式，并按模式编辑专属设置与共通项。', getMethods: ['config'] },
-      { id: 'sense', title: '感知与行动', description: '表情收发、自动拆句、视觉、主动说话、语音收发、群管理员、QQ空间、作息与到点提醒的概览入口。' },
+      { id: 'sense', title: '感知与行动', description: '表情收发、自动拆句、视觉、主动说话、语音收发、群管理员、QQ空间、作息与到点提醒的概览入口。', getMethods: ['config', 'getAsrModelState'] },
       { id: 'records', title: '事件与记录', description: 'QQ 消息与通知的实时事件流。', getMethods: ['getWakeLogPath'] },
       ...activeModulePanels.filter((m) => m.id !== 'general').map(toPanelDecl),
       { id: 'events', title: '实时事件', description: 'QQ 消息与通知的实时流。' },
@@ -4628,6 +4633,7 @@ export class QQWorld implements World {
             { name: 'qq.activeGroups', description: '正在监听的群列表。', multiline: true },
             { name: 'qq.activePrivates', description: '正在监听的私聊列表。', multiline: true },
             { name: 'qq.unread', description: '未读摘要。' },
+            { name: 'qq.sendBehavior', description: 'QQ 发送后的本轮任务处理方式。' },
             { name: 'qq.receiveMode', description: '接收模式及主动查收说明，不含聊天正文。' },
             { name: 'qq.now', description: '当前时间（时区见配置），用于回答"现在几点/星期几/几号"等问题。' },
             { name: 'qq.festival', description: '今天是什么日子：公历/农历节日、二十四节气（按配置时区推算），用于让主动说话自然呼应今天；可能为空（平日无节日）。', multiline: true },
@@ -4863,7 +4869,7 @@ export class QQWorld implements World {
     if (panel === 'records' && method === 'getWakeLogPath') {
       return this.getWakeLogPath();
     }
-    if (panel === 'asr') {
+    if (panel === 'asr' || panel === 'sense') {
       if (method === 'getAsrModelState') return this.getAsrModelState();
       if (method === 'downloadAsrModel') return this.downloadAsrModel();
     }
@@ -4907,8 +4913,8 @@ export class QQWorld implements World {
     const self = this.identity
       ? `你当前以 QQ 号 ${this.identity.selfId}（昵称「${this.identity.nickname}」）的身份在 QQ 上活动。`
       : 'QQ 身份尚未加载，等待 NapCat 连接。';
-    const activeGroups = [...this.convs.values()].filter((c) => c.kind === 'group' && c.active);
-    const activePrivates = [...this.convs.values()].filter((c) => c.kind === 'private' && c.active);
+    const activeGroups = [...this.convs.values()].filter((c) => c.kind === 'group' && c.active && this.isListened(c.kind, c.id));
+    const activePrivates = [...this.convs.values()].filter((c) => c.kind === 'private' && c.active && this.isListened(c.kind, c.id));
     const groupLines = activeGroups.map((c) => `- ${c.label}（群号 ${c.id}）`).join('\n') || '- 无';
     const privLines = activePrivates.map((c) => `- 与 ${c.label} 的私聊`).join('\n') || '- 无';
     const nowStr = this.nowText();
@@ -4949,6 +4955,9 @@ export class QQWorld implements World {
       'qq.activeGroups': groupLines,
       'qq.activePrivates': privLines,
       'qq.unread': this.unreadSummary(),
+      'qq.sendBehavior': this.sendEndsTurn
+        ? 'qq_send 发送后立即结束本轮。把本次回复写进同一次调用，按当前拆句设置发出。'
+        : 'qq_send 发送后可以继续本轮任务。需要时向原会话发进度消息，完成后再发结果。',
       'qq.receiveMode': this.config.receiveMode === 'active'
         ? `主动查收：普通消息进未读箱。${this.config.alwaysDirectPrivate ? '监听的私聊消息和通知直接投递。' : ''}用 qq_inbox 的 peek 看积压，read 选会话及条数，读得越多越占上下文。是否查看和回复由你决定；不要反复查空箱。可用 plan_check 预约一次计数提醒，默认无定时查收。`
         : this.config.receiveMode === 'batch'

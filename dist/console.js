@@ -460,40 +460,33 @@ var listenPanel = {
     const status = ui.msgline("\u52A0\u8F7D\u76D1\u542C\u72B6\u6001\u2026");
     const host = document.createElement("div");
     host.className = "listen-stage";
-    let refreshOverview = () => {
-    };
     const toolbar = ui.rowbar();
     toolbar.appendChild(ui.button("\u5237\u65B0", { size: "sm", onClick: () => void load() }));
     page.append(toolbar, status, host);
     ctx.root.appendChild(page);
     const errText = (e) => e instanceof Error ? e.message : String(e);
-    const save = (patch, label) => {
+    const save = async (patch, label) => {
+      if (host.inert) return;
+      host.inert = true;
+      toolbar.inert = true;
       status.textContent = `\u6B63\u5728\u4FDD\u5B58${label}\u2026`;
       status.classList.remove("bad");
-      return ctx.setConfig("world:qqbot", patch).then(
-        () => {
-          status.textContent = `${label}\u5DF2\u4FDD\u5B58 \u2713 \u5373\u65F6\u751F\u6548`;
-          status.classList.remove("bad");
-        },
-        (e) => {
-          status.textContent = `${label}\u4FDD\u5B58\u5931\u8D25\uFF1A${errText(e)}`;
-          status.classList.add("bad");
-        }
-      );
+      try {
+        await ctx.setConfig("world:qqbot", patch);
+        await load();
+      } catch (e) {
+        await load();
+        status.textContent = `${label}\u4FDD\u5B58\u5931\u8D25\uFF1A${errText(e)}`;
+        status.classList.add("bad");
+      } finally {
+        host.inert = false;
+        toolbar.inert = false;
+      }
     };
     const render = (data) => {
       host.replaceChildren();
-      if (!data.connected) {
-        host.className = "listen-stage is-empty";
-        status.textContent = "OneBot \u672A\u8FDE\u63A5\u3002";
-        status.classList.remove("bad");
-        host.appendChild(ui.placeholder(
-          "OneBot \u672A\u8FDE\u63A5\u3002\u8BF7\u5148\u5728\u300C\u8FDE\u63A5\u4E0E\u76D1\u542C\u300D\u91CC\u8FDE\u63A5 SnowLuma \u6216 NapCat\uFF1B\u8FDE\u63A5\u6210\u529F\u540E\u8FD9\u91CC\u4F1A\u663E\u793A\u76D1\u542C\u76EE\u5F55\u91CC\u7684\u597D\u53CB\u548C\u7FA4\u3002"
-        ));
-        return;
-      }
       host.className = "listen-stage is-ready";
-      status.textContent = `\u5DF2\u8FDE\u63A5\uFF08QQ ${data.selfId ?? "\u2014"}\uFF09\uFF1A\u76D1\u542C\u76EE\u5F55\u4E2D\u6709 ${data.friends.length} \u4E2A\u597D\u53CB\u3001${data.groups.length} \u4E2A\u7FA4\u3002`;
+      status.textContent = data.connected ? `\u5DF2\u8FDE\u63A5\uFF08QQ ${data.selfId ?? "\u2014"}\uFF09\uFF1A\u76D1\u542C\u76EE\u5F55\u4E2D\u6709 ${data.friends.length} \u4E2A\u597D\u53CB\u3001${data.groups.length} \u4E2A\u7FA4\u3002` : "OneBot \u672A\u8FDE\u63A5\uFF0C\u53EF\u4EE5\u5148\u6309 QQ \u53F7\u7F16\u8F91\u76D1\u542C\u76EE\u5F55\u3002";
       status.classList.remove("bad");
       const grid = ui.h("div", "listen-grid");
       const makeAdder = (key, label, placeholder, readIds, readPaused) => {
@@ -512,11 +505,7 @@ var listenPanel = {
             const merged = [.../* @__PURE__ */ new Set([...readIds(), ...ids])];
             const pausedKey = key === "worlds.qqbot.groups" ? "worlds.qqbot.pausedGroups" : "worlds.qqbot.pausedPrivates";
             const paused = readPaused().filter((id) => !ids.includes(id));
-            void save({ [key]: merged.join(" "), [pausedKey]: paused.join(" ") }, label).then(() => {
-              input.value = "";
-              wrap.style.display = "none";
-              refreshOverview();
-            });
+            void save({ [key]: merged.join(" "), [pausedKey]: paused.join(" ") }, label);
           }
         });
         const cancel = ui.button("\u53D6\u6D88", { size: "sm", onClick: () => {
@@ -539,11 +528,7 @@ var listenPanel = {
               return;
             }
             const merged = [.../* @__PURE__ */ new Set([...(data.mentionGroups || []).map((x) => x.id), ...ids])];
-            void save({ "worlds.qqbot.mentionOnlyGroups": merged.join(" ") }, "\u4EC5\u63A5\u6536\u70B9\u540D\u63D0\u9192\u7684\u7FA4").then(() => {
-              input.value = "";
-              wrap.style.display = "none";
-              refreshOverview();
-            });
+            void save({ "worlds.qqbot.mentionOnlyGroups": merged.join(" ") }, "\u4EC5\u63A5\u6536\u70B9\u540D\u63D0\u9192\u7684\u7FA4");
           }
         });
         const cancel = ui.button("\u53D6\u6D88", { size: "sm", onClick: () => {
@@ -594,7 +579,7 @@ var listenPanel = {
               void save({
                 "worlds.qqbot.privates": rest.map((x) => x.id).join(" "),
                 "worlds.qqbot.pausedPrivates": rest.filter((x) => !x.listening).map((x) => x.id).join(" ")
-              }, "\u79C1\u804A\u76EE\u5F55").then(() => refreshOverview());
+              }, "\u79C1\u804A\u76EE\u5F55");
             }
           });
           del.classList.add("listen-del-btn");
@@ -655,7 +640,7 @@ var listenPanel = {
               void save({
                 "worlds.qqbot.groups": rest.map((x) => x.id).join(" "),
                 "worlds.qqbot.pausedGroups": rest.filter((x) => !x.listening).map((x) => x.id).join(" ")
-              }, "\u7FA4\u76EE\u5F55").then(() => refreshOverview());
+              }, "\u7FA4\u76EE\u5F55");
             }
           });
           del.classList.add("listen-del-btn");
@@ -678,7 +663,7 @@ var listenPanel = {
             variant: "danger",
             onClick: () => {
               const rest = (data.mentionGroups || []).filter((x) => x.id !== m.id);
-              void save({ "worlds.qqbot.mentionOnlyGroups": rest.map((x) => x.id).join(" ") }, "\u4EC5\u63A5\u6536\u70B9\u540D\u63D0\u9192\u7684\u7FA4").then(() => refreshOverview());
+              void save({ "worlds.qqbot.mentionOnlyGroups": rest.map((x) => x.id).join(" ") }, "\u4EC5\u63A5\u6536\u70B9\u540D\u63D0\u9192\u7684\u7FA4");
             }
           });
           del.classList.add("listen-del-btn");
@@ -701,9 +686,6 @@ var listenPanel = {
         host.className = "listen-stage is-empty";
         host.replaceChildren(ui.placeholder("\u76D1\u542C\u72B6\u6001\u8BFB\u53D6\u5931\u8D25\uFF0C\u8BF7\u70B9\u300C\u5237\u65B0\u300D\u91CD\u8BD5\u3002"));
       }
-    };
-    refreshOverview = () => {
-      void load();
     };
     const MODE_KEY = "worlds.qqbot.mode";
     let configArea = null;
@@ -1449,6 +1431,7 @@ var deliveryPanel = {
         imageAttachBlock,
         autoVideoBlock,
         dropNoiseBlock,
+        toggleBlock("worlds.qqbot.ambiguousGroupPokeIsSelf", "\u4E0D\u660E\u786E\u7684\u7FA4\u6233\u6309\u81EA\u6233\u5904\u7406"),
         forwardLimitBlock,
         intervalBlock,
         gapBlock,
@@ -1459,6 +1442,7 @@ var deliveryPanel = {
       }
       for (const block of [
         sendTitle,
+        inlineToggleBlock("worlds.qqbot.sendEndsTurn", "QQ \u53D1\u9001\u540E\u7ED3\u675F\u672C\u8F6E", "\u5173\u95ED\u540E\u53EF\u5148\u53D1\u8FDB\u5EA6\u518D\u7EE7\u7EED\u4EFB\u52A1\u3002\u91CD\u542F\u540E\u751F\u6548\u3002"),
         privateRedirectBlock,
         mergeForwardBlock,
         imageDirBlock,
@@ -1556,10 +1540,12 @@ var VOICE_PROVIDER_ENABLED = "worlds.qqbot.voice.provider";
 var ASR_GROUP = "world:qqbot-asr";
 var ASR_MODE_KEY = "worlds.qqbot.asr.mode";
 var ASR_MODE_LABELS = {
+  off: "\u5173\u95ED\u5171\u4EAB ASR \u5F15\u64CE",
   local: "local",
   cloud: "cloud"
 };
 var ASR_MODE_NOTES = {
+  off: "\u4FDD\u7559\u65E7\u7248\u5173\u95ED\u914D\u7F6E\u3002\u89C6\u9891\u4E0D\u8F6C\u5199\uFF0C\u8BED\u97F3\u6D88\u606F\u4ECD\u53EF\u6309\u8BBE\u7F6E\u8D70\u534F\u8BAE\u7AEF\u8BC6\u522B\u6216\u97F3\u9891\u9644\u4EF6\u3002",
   local: "\u7531\u6269\u5C55\u81EA\u52A8\u62C9\u8D77\u672C\u5730 ASR \u4FA7\u8F66\uFF0C\u9ED8\u8BA4 FunASR\uFF1B\u4E5F\u53EF\u5207 sherpaOnnx \u7701\u5185\u5B58\u3002",
   cloud: "\u8C03\u7528 OpenAI \u517C\u5BB9\u7684\u8FDC\u7A0B\u8F6C\u5199\u7AEF\u70B9\uFF0C\u9700\u8981\u7F51\u5740\u3001\u5BC6\u94A5\u53D8\u91CF\u548C\u6A21\u578B\u540D\u3002"
 };
@@ -2251,12 +2237,12 @@ var sensePanel = {
             if (asrModeDef) {
               asrModeRow.appendChild(fieldFor(asrModeDef, (v) => renderAsrMode(String(v))));
             }
-            appendField(asrModeRow, "worlds.qqbot.voice.audioFallback");
+            appendField(asrMaster, "worlds.qqbot.voice.audioFallback");
             asrLeft.append(asrModeRow, asrTools);
             asrRight.appendChild(asrNotes);
             asrCols.append(asrLeft, asrRight);
             asrBody.append(asrHead, asrCols, asrFields);
-            renderAsrMode(values[ASR_MODE_KEY] === "cloud" ? "cloud" : "local");
+            renderAsrMode(String(values[ASR_MODE_KEY] ?? "local"));
           }
           asrBox.append(asrMaster, asrBody);
           asrBoxSlot = asrBox;

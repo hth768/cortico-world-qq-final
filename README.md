@@ -1,5 +1,9 @@
 # cortico-world-qq-final
 
+## 控制台的接收与发送设置
+
+「接收与发送(新) → 全模式共通设置 → 发送侧」中的「QQ 发送后结束本轮」（`sendEndsTurn`）默认开启。关闭并重启后，bot 可先发一条 QQ 进度消息，再继续同一轮任务。每次发送仍遵守原有的群聊限速和防刷设置。
+
 ## 0.6.63 群视频、消息过滤与空间评论
 
 以下开关位于 `worlds.qqbot`，默认均关闭。
@@ -15,9 +19,9 @@
 
 - `receiveMode=batch`：普通群消息进入每群独立的未读上限（`batchMaxMessages`，默认 20，满后丢最旧），达到上限后固定等待 `batchFullDelayMinutes`（最低 7，默认 7）推送一次；未满时最后一条消息后静默 `batchSilenceMinutes`（默认 30）推送一次。私聊、@、唤醒关键词及启用的引用唤醒继续提前处理；batch 下唤醒会一次推完当前全部积压（含 notice）并取消后台计时。缓冲随未读箱保存，正常重启后继续；仅在宿主确认成功后标记已读，失败 5 秒后重试。原有未读箱容量与保存期限仍适用。
 - `followWindowMinutes`：被 @ 或唤醒关键词叫醒后，整个群进入固定时长的实时接管；窗口内所有发送者的消息都实时投递，但普通消息不会续期，到点自动解除。0（默认）关闭。`wakeDebounceSeconds` 按发送者等待下一句，0（默认）关闭，达到 `wakeDebounceMaxMessages` 条则结束等待。图片、文件、视频与转发会逐条处理后合并，保留原发送者和消息编号。原有 `inputMinIntervalSec` 继续限制投递间隔。
-- `wakeContextMessages` 已废弃：当前 hybrid 普通消息不再带 `delivery=batch`，batch 唤醒又会直接推完全部未读，该字段已取不到可用的唤醒前情；实际由 `historyBackfillLimit` 控制此前群聊片段。字段保留仅为兼容旧配置，**请作者在后续版本删除**。原 `batchWindowMinutes`、`idleWakeMinutes` 也已废弃，不再参与 batch 投递；临时接管和群活动时间在重启后清零。
+- `wakeContextMessages` 已废弃：当前 hybrid 普通消息不再带 `delivery=batch`，batch 唤醒又会直接推完全部未读，该字段已取不到可用的唤醒前情；实际由 `historyBackfillLimit` 控制此前群聊片段。旧配置及未读箱仍可读取。原 `batchWindowMinutes`、`idleWakeMinutes` 也已废弃，不再参与 batch 投递；临时接管和群活动时间在重启后清零。
 - `triggerKeywords` 沿用现有关键词配置；兼容读取社区版的 `wakeWords`。可选 `wakeLogFile` 记录时间、群号、投递类型和条数，默认留空，不写入聊天正文。
-- 「私聊始终直投」（`alwaysDirectPrivate`）默认关闭；开启后监听的私聊消息、通知和实时窗口内的私聊补收直接投递，过旧的补收仍只入箱。群聊里戳 bot 可用 `groupPokeWake`（默认关）按 @ 逻辑唤醒；群成员加入/退出可用 `directMemberEvents`（默认关）直接投递。戳一戳若发起者与被戳者相同，统一显示“戳了自己一下”；群聊缺少 `sender_id` 时也按此处理，兼容 NapCat。
+- 「私聊始终直投」（`alwaysDirectPrivate`）默认关闭；开启后监听的私聊消息、通知和实时窗口内的私聊补收直接投递，过旧的补收仍只入箱。群聊里戳 bot 可用 `groupPokeWake`（默认关）按 @ 逻辑唤醒；群成员加入/退出可用 `directMemberEvents`（默认关）直接投递。戳一戳若发起者与被戳者相同，统一显示“戳了自己一下”。若协议端省略 `sender_id` 且目标回显为发起者，默认沿用戳 bot 的处理，可在「接收侧」开启「不明确的群戳按自戳处理」。
 - `stickerPoolDir` 指向本地目录，一级子目录作为分类；空目录会创建默认分类和说明。`[表情]` 全池随机，`[表情:开心]` 按分类抽取。概率由 `stickerPoolChance` 控制；允许单发时，只有一个标记会必定发送一张图片，不受概率影响。池为空、标记被删后没有正文或发送失败时会明确返回失败。`\\[表情:开心]` 可展示字面标记，原有 `[表情14]`、`[表情包:文件名]` 不变。
 - `stickerPoolMaxSide` 默认为 250 像素，发送前用 FFmpeg 压缩到缓存，保留原图；缺少 FFmpeg 时发送原图。`qq_sticker_pool_shrink(dryRun=true)` 只预览，`dryRun=false` 原地整理整库；启动时原地整理默认关闭。图片传输沿用 `imageTransport`，支持远端 base64。
 - `splitMinSentenceChars`、`splitNoSplitChars`、`splitForwardChars` 默认均为 0（关闭），按需启用短句合并、长文本整段或转发卡片。单条始终遵守字节上限；转发不支持时回退普通消息。`sendIntervalByChars` 可按字数延长发送间隔，默认关闭。
@@ -345,7 +349,7 @@ interface VoiceProvider {
 - `qq_reminder（action=add）`：添加一条到点提醒（`content` 内容、`when` 如 `20:30` 或 ` tomorrow 8:00` 或 ISO 时间、可填 `who` 给指定人）。到点自动发到对应会话，带优雅超时控制。
 - `qq_reminder（action=list）`：列出当前待触发的提醒。
 - `qq_reminder（action=cancel）`：取消一条提醒（`id` 或 `all=true` 取消全部）。
-- `qq_qzone（action=post）`：发表 QQ 空间动态（说说）。参数 `content`（正文，必填，由模型自行生成后传入）、`topic`（话题）、`images`（附图数组，支持公开 HTTP(S)、base64://、图片 data URI 和库内标记，例如 `images: ["[图片:封面.png]", "[表情包:微笑.gif]"]`；本地图支持 PNG/JPEG/GIF/WebP，内联数据合计上限 8 MiB。任一张无效则不发布，显式空数组表示纯文字）、`permission`（可见权限 `ugc_right`，默认 1=公开）。后台自动冒泡由 `qzone.tickSec`/`chancePerTick` 触发主模型生成并发布，工具本身不自动生成文案。
+- `qq_qzone（action=post）`：发表 QQ 空间动态（说说）。参数 `content`（正文，必填，由模型自行生成后传入）、`topic`（话题）、`images`（附图数组，支持公开 HTTP(S)、base64://、图片 data URI 和库内标记，例如 `images: ["[图片:封面.png]", "[表情包:微笑.gif]"]`；本地图支持 PNG/JPEG/GIF/WebP，内联数据合计上限 8 MiB。任一张无效则不发布，显式空数组表示纯文字）、`permission`（可见权限 `ugc_right`，省略时使用空间设置；指定人或黑名单需先完整填写 QQ 号列表）。后台自动冒泡由 `qzone.tickSec`/`chancePerTick` 触发主模型生成并发布，工具本身不自动生成文案。
 - `qq_qzone（action=delete）`：删除指定 `tid` 的动态。
 - `qq_qzone（action=reply）` 用 `tid` 和 `content` 发表评论。评论好友动态时可传入 `feeds` 返回的贴主 `uin`。若只传 `tid`，插件会从当前账号最近一次成功读取的动态列表补全贴主；列表内有歧义时会要求指定 `uin`。对列表外的好友动态请显式指定贴主，自家动态可省略。协议端支持楼中楼时，可从 `detail` 取出父评论的 `comment_id` 和作者 `comment_uin`，成对传入。
 - `qq_qzone（action=detail）`：查看一条动态的详情与全部评论（`tid` + `uin`=动态作者 QQ 号，均来自 `feeds` 返回；自家动态 `uin` 可省略）。评论已规整为 `{commentId, uin, name, time, content, replies[]}`，内联 @ 标记转为可读的 `@昵称(uin:xxx)`；模型拿到评论者 uin 后用 `action=reply` + content 里 @对方 即可回复。依赖 SnowLuma `get_qzone_msg_detail`（NapCat 不一定提供，失败会返回 error）。
