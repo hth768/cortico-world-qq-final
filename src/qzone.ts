@@ -34,6 +34,8 @@ export interface QZoneConfig {
   dailyQuota: number;
   /** 可见权限 ugc_right：1 公开 / 4 好友 / 16 指定人(target_uins) / 64 仅自己 / 128 黑名单。 */
   permission: number;
+  /** 指定人/黑名单的 QQ 号，逗号或空格分隔；仅 permission 为 16/128 时传给 target_uins。 */
+  permissionUins: string;
   /** 动态配图模式。 */
   imageMode: 'none' | 'recent';
   /** 评论回复用的 OneBot action：'auto' 表示用内置正确值（NapCat/SnowLuma 为 'comment_qzone'），也可直接填协议端 action 名。 */
@@ -213,7 +215,7 @@ export class QZonePoster {
   }
 
   /** 发动态：content 须由调用方（主模型经 qq_qzone（action=post））显式提供。NapCat/SnowLuma 用扁平 action 名 send_qzone_msg + ugc_right。 */
-  async post(opts: { content: string; images?: unknown; topic?: string; permission?: number | string }): Promise<QZonePostResult> {
+  async post(opts: { content: string; images?: unknown; topic?: string; permission?: number | string; permissionUins?: string }): Promise<QZonePostResult> {
     if (!this.cfg.enabled) return { ok: false, error: 'QQ 空间未启用（先在控制台开 worlds.qqbot.qzone.enabled）。' };
     const content = (opts.content || '').trim();
     if (!content) return { ok: false, error: '动态内容不能为空：请用 content 给出要发的内容（本扩展不再自动生成动态文本）。' };
@@ -226,11 +228,22 @@ export class QZonePoster {
     } catch (e) {
       return { ok: false, error: e instanceof Error ? e.message : '无法读取附图' };
     }
+    const ugcRight = this.resolveUgcRight(opts.permission, this.cfg.permission);
+    const rawUins = opts.permissionUins ?? this.cfg.permissionUins;
+    const targetUins = String(rawUins ?? '')
+      .split(/[\s,，;；、]+/)
+      .map((s) => s.trim())
+      .filter((s) => validUin(s))
+      .map((s) => Number(s));
+    if ((ugcRight === 16 || ugcRight === 128) && targetUins.length === 0) {
+      return { ok: false, error: '当前可见权限是“指定人/黑名单”，请先在控制台填写 QQ 号列表。' };
+    }
     const params: Record<string, unknown> = {
       content, images,
       // NapCat/SnowLuma 的 send_qzone_msg 用 ugc_right（仅 1/4/16/64/128 合法）；旧的 'qzone.publish' + visible.type(2/8 非法) 会被拒。
-      ugc_right: this.resolveUgcRight(opts.permission, this.cfg.permission),
+      ugc_right: ugcRight,
     };
+    if (ugcRight === 16 || ugcRight === 128) params.target_uins = targetUins;
     if (opts.topic) params.topic = opts.topic;
     let raw: unknown;
     try {
