@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -8,6 +9,7 @@ import type { OneBotMessage } from './types.ts';
 
 const run = promisify(execFile);
 const helper = fileURLToPath(new URL('../src/auto_video.py', import.meta.url));
+const fallbackHelper = fileURLToPath(new URL('./src/auto_video_fallback.py', import.meta.url));
 const limit = 60 * 1024 * 1024;
 const hosts: Record<string, RegExp> = {
   'b23.tv': /^\/[\w-]+\/?$/,
@@ -117,9 +119,13 @@ async function fetchMp4(url: string, file: string, signal: AbortSignal): Promise
       break;
     }
   }
-  // 可选兜底：环境变量 CORITICO_AUTO_VIDEO_FALLBACK 给一个同契约的 python 脚本绝对路径
-  // （入参 <url> <输出文件>，stdout 打印选中的编码），空 = 关闭。
-  const fallback = (process.env.CORITICO_AUTO_VIDEO_FALLBACK || '').trim();
+  // 兜底：主路径失败后换一条独立实现再试（同契约：入参 <url> <输出文件>，stdout 打印选中的编码）。
+  // 默认用随扩展分发的 src/auto_video_fallback.py；CORITICO_AUTO_VIDEO_FALLBACK 可指向别的脚本，
+  // 设为 0 则完全关闭。
+  const envFallback = (process.env.CORITICO_AUTO_VIDEO_FALLBACK || '').trim();
+  const fallback = envFallback === '0'
+    ? ''
+    : envFallback || (existsSync(fallbackHelper) ? fallbackHelper : '');
   if (fallback) {
     for (const python of process.platform === 'win32' ? ['python', 'python3'] : ['python3', 'python']) {
       try {
