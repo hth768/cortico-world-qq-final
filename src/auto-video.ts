@@ -12,6 +12,8 @@ const limit = 60 * 1024 * 1024;
 const hosts: Record<string, RegExp> = {
   'b23.tv': /^\/[\w-]+\/?$/,
   'bili2233.cn': /^\/[\w-]+\/?$/,
+  'bili2233.com': /^\/[\w-]+\/?$/, 
+  'bili2.com': /^\/[\w-]+\/?$/, 
   'bilibili.com': /^\/video\/(?:BV\w+|av\d+)\/?$/i,
   'v.douyin.com': /^\/[\w-]+\/?$/,
   'douyin.com': /^\/(?:share\/)?video\/\d+\/?$/,
@@ -53,7 +55,7 @@ export function videoLink(message: OneBotMessage['message']): string | undefined
     if (typeof value === 'string') {
       const text = value.slice(0, budget);
       budget -= text.length;
-      for (const match of text.matchAll(/(?<![\w./:@%=-])(?:https?:\/\/|b23\.tv\/|bili2233\.cn\/)[^\s<>"'，。！？、【】（）]+/gi)) {
+      for (const match of text.matchAll(/(?<![\w./:@%=-])(?:https?:\/\/|b23\.tv\/|bili2233\.(?:cn|com)\/|bili2\.com\/)[^\s<>"'，。！？、【】（）]+/gi)) {
         const url = canonical(match[0].replace(/[),.;!?\]]+$/, ''));
         if (url) return url;
       }
@@ -101,6 +103,7 @@ export class VideoError extends Error {}
 export class MissingVideoDependency extends VideoError {}
 
 async function fetchMp4(url: string, file: string, signal: AbortSignal): Promise<string> {
+  let failure: any;
   for (const python of process.platform === 'win32' ? ['python', 'python3'] : ['python3', 'python']) {
     try {
       const { stdout } = await run(python, ['-E', '-P', helper, url, file], {
@@ -110,9 +113,27 @@ async function fetchMp4(url: string, file: string, signal: AbortSignal): Promise
     } catch (e: any) {
       if (e.code === 'ENOENT' || e.code === 10) continue;
       if (e.code === 11) throw new VideoError('视频超过 60 MiB，未回传。');
-      throw new VideoError('无法获取可分享的公开视频，已跳过。');
+      failure = e;
+      break;
     }
   }
+  // 可选兜底：环境变量 CORITICO_AUTO_VIDEO_FALLBACK 给一个同契约的 python 脚本绝对路径
+  // （入参 <url> <输出文件>，stdout 打印选中的编码），空 = 关闭。
+  const fallback = (process.env.CORITICO_AUTO_VIDEO_FALLBACK || '').trim();
+  if (fallback) {
+    for (const python of process.platform === 'win32' ? ['python', 'python3'] : ['python3', 'python']) {
+      try {
+        const { stdout } = await run(python, ['-E', '-P', fallback, url, file], {
+          timeout: 60000, windowsHide: true, signal, maxBuffer: 16384,
+        });
+        return stdout.trim();
+      } catch (e: any) {
+        if (e.code === 'ENOENT' || e.code === 10) continue;
+        break;
+      }
+    }
+  }
+  if (failure) throw new VideoError('无法获取可分享的公开视频，已跳过。');
   throw new MissingVideoDependency('缺少 Python 3.11+ 或 yt-dlp，请先安装。');
 }
 
