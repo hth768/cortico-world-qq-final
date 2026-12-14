@@ -2851,7 +2851,10 @@ export class QQWorld implements World {
         }));
     } catch (e) {
       if (job.signal.aborted) return;
-      this.log.warn('群视频自动回传失败', { group, reason: e instanceof VideoError ? e.message : '下载或发送未确认' });
+      this.log.warn('群视频自动回传失败', {
+        group, reason: e instanceof VideoError ? e.message : '下载或发送未确认',
+        diagnostic: e instanceof VideoError ? e.diagnostic : undefined,
+      });
       if (e instanceof MissingVideoDependency) { this.videoRetryAt = Date.now() + 600000; return; }
       if (e instanceof VideoError) {
         await deliver(async () => {

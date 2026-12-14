@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -8,10 +9,13 @@ import type { OneBotMessage } from './types.ts';
 
 const run = promisify(execFile);
 const helper = fileURLToPath(new URL('../src/auto_video.py', import.meta.url));
+const fallbackHelper = fileURLToPath(new URL('../src/auto_video_fallback.py', import.meta.url));
 const limit = 60 * 1024 * 1024;
 const hosts: Record<string, RegExp> = {
   'b23.tv': /^\/[\w-]+\/?$/,
   'bili2233.cn': /^\/[\w-]+\/?$/,
+  'bili2233.com': /^\/[\w-]+\/?$/,
+  'bili2.com': /^\/[\w-]+\/?$/,
   'bilibili.com': /^\/video\/(?:BV\w+|av\d+)\/?$/i,
   'v.douyin.com': /^\/[\w-]+\/?$/,
   'douyin.com': /^\/(?:share\/)?video\/\d+\/?$/,
@@ -53,7 +57,7 @@ export function videoLink(message: OneBotMessage['message']): string | undefined
     if (typeof value === 'string') {
       const text = value.slice(0, budget);
       budget -= text.length;
-      for (const match of text.matchAll(/(?<![\w./:@%=-])(?:https?:\/\/|b23\.tv\/|bili2233\.cn\/)[^\s<>"'，。！？、【】（）]+/gi)) {
+      for (const match of text.matchAll(/(?<![\w./:@%=-])(?:https?:\/\/|b23\.tv\/|bili2233\.(?:cn|com)\/|bili2\.com\/)[^\s<>"'，。！？、【】（）]+/gi)) {
         const url = canonical(match[0].replace(/[),.;!?\]]+$/, ''));
         if (url) return url;
       }
@@ -97,23 +101,67 @@ export class VideoGate {
   end(group: string): void { this.active.delete(group); }
 }
 
-export class VideoError extends Error {}
+export class VideoError extends Error {
+  readonly diagnostic?: string;
+
+  constructor(message: string, diagnostic?: string) {
+    super(message);
+    this.diagnostic = diagnostic;
+  }
+}
 export class MissingVideoDependency extends VideoError {}
 
-async function fetchMp4(url: string, file: string, signal: AbortSignal): Promise<string> {
-  for (const python of process.platform === 'win32' ? ['python', 'python3'] : ['python3', 'python']) {
-    try {
-      const { stdout } = await run(python, ['-E', '-P', helper, url, file], {
-        timeout: 60000, windowsHide: true, signal, maxBuffer: 16384,
-      });
-      return stdout.trim();
-    } catch (e: any) {
-      if (e.code === 'ENOENT' || e.code === 10) continue;
-      if (e.code === 11) throw new VideoError('视频超过 60 MiB，未回传。');
-      throw new VideoError('无法获取可分享的公开视频，已跳过。');
+function pythonCandidates(): string[] {
+  const configured = process.env.QQBOT_VIDEO_PYTHON?.trim();
+  const candidates = new Set<string>();
+  if (configured) candidates.add(configured);
+  if (process.platform !== 'win32') return [...candidates, 'python3', 'python'];
+
+  // A Windows Store placeholder can shadow a usable interpreter later on PATH.
+  const folders = (process.env.PATH ?? '').split(';').map(dir => dir.trim().replace(/^"|"$/g, ''));
+  for (const name of ['python.exe', 'python3.exe', 'py.exe']) {
+    for (const dir of folders) {
+      if (!dir || /[\\/]Microsoft[\\/]WindowsApps[\\/]?$/i.test(dir)) continue;
+      const path = join(dir, name);
+      if (existsSync(path)) candidates.add(path);
     }
   }
-  throw new MissingVideoDependency('缺少 Python 3.11+ 或 yt-dlp，请先安装。');
+  return [...candidates];
+}
+
+async function fetchMp4(url: string, file: string, ffmpeg: string[], signal: AbortSignal): Promise<string> {
+  const helpers = [helper];
+  const fallback = process.env.CORTICO_AUTO_VIDEO_FALLBACK ?? process.env.CORITICO_AUTO_VIDEO_FALLBACK;
+  if (fallback?.trim() !== '0') helpers.push(fallbackHelper);
+  const failures: string[] = [];
+  interpreter: for (const python of pythonCandidates()) {
+    const args = /(?:^|[\\/])py\.exe$/i.test(python) ? ['-3'] : [];
+    let audioFailed = false;
+    for (const script of helpers) {
+      signal.throwIfAborted();
+      try {
+        const { stdout } = await run(python, [...args, '-E', '-P', '-B', script, url, file, ...ffmpeg], {
+          timeout: 60000, windowsHide: true, signal, maxBuffer: 16384,
+        });
+        const codec = stdout.trim();
+        if (codec === 'h264' || codec === 'other') return codec;
+        failures.push('unexpected codec');
+      } catch (e: any) {
+        signal.throwIfAborted();
+        // Keep launcher details in local logs only. Never echo URLs or stderr to a group.
+        const detail = String(e.stderr || '').trim().split(/\r?\n/).pop()?.replace(/https?:\/\/\S+/gi, '[url]').slice(0, 160);
+        failures.push([python, e.code ?? e.signal, detail].filter(Boolean).join(' '));
+        if (['ENOENT', 'EACCES', 2, 10, 103, 9009].includes(e.code)) continue interpreter;
+        if (e.code === 11) throw new VideoError('视频超过 60 MiB，未回传。');
+        if (e.code === 13) throw new VideoError('视频链接已失效，请换一个链接。');
+        if (e.code === 15) throw new VideoError('无法获取可分享的公开视频，已跳过。');
+        if (e.code === 14) audioFailed = true;
+      }
+    }
+    const message = audioFailed ? '视频缺少可用音轨或音视频合并失败，已跳过。' : '公开视频下载失败，请稍后重试。';
+    throw new VideoError(message, failures.join(' | '));
+  }
+  throw new MissingVideoDependency('缺少 Python 3.11+ 或 yt-dlp，可通过 QQBOT_VIDEO_PYTHON 指定解释器。', failures.join(' | '));
 }
 
 // 只向协议端提供本次生成的文件；调用完成或失败都清理。
@@ -122,7 +170,7 @@ export async function withVideo(url: string, ffmpeg: string[], signal: AbortSign
   const dir = await mkdtemp(join(tmpdir(), 'qq-link-'));
   try {
     const input = join(dir, 'source.mp4');
-    const codec = await fetchMp4(url, input, signal);
+    const codec = await fetchMp4(url, input, ffmpeg, signal);
     let file = input;
     if (codec !== 'h264') {
       const output = join(dir, 'video.mp4');

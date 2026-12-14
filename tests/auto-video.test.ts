@@ -4,6 +4,10 @@ import { videoLink, VideoGate } from '../src/auto-video.ts';
 
 test('分享卡片和文本只取受支持的视频链接，剥离跟踪参数', () => {
   assert.equal(videoLink('看这个 b23.tv/Ab12?share=1。'), 'https://b23.tv/Ab12');
+  for (const host of ['bili2233.cn', 'bili2233.com', 'bili2.com']) {
+    assert.equal(videoLink('视频 ' + host + '/Ab_12?share=1'), 'https://' + host + '/Ab_12');
+    assert.equal(videoLink('https://' + host + '.example.org/Ab_12'), undefined);
+  }
   assert.equal(videoLink([{ type: 'json', data: { data: JSON.stringify({ meta: { detail: {
     qqdocurl: 'https://www.bilibili.com/video/BV1xx411c7mD/?p=2&share_id=123',
   } } }) } }]), 'https://www.bilibili.com/video/BV1xx411c7mD?p=2');
