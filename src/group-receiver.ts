@@ -42,7 +42,8 @@ export class GroupReceiver {
     if (!following) this.takeovers.delete(address);
     if (c.receiveMode !== 'batch' && !following && c.followWindowMinutes === 0 && c.wakeDebounceSeconds === 0) return false;
     // 唤醒消息单独成组：即使同一发送者还有待投递的 follow，也不能把新的 @/关键词吞成 follow。
-    const held = wake ? undefined : this.items(address).find(i => i.delivery !== 'batch' && i.event.user_id === event.user_id);
+    const held = wake ? undefined : this.items(address).find(i =>
+      i.delivery !== 'batch' && (i.delivery !== 'follow' || following) && i.event.user_id === event.user_id);
     const kind: GroupDeliveryKind | undefined = wake ? 'wake' : held?.delivery ?? (following ? 'follow' : c.receiveMode === 'batch' ? 'batch' : undefined);
     let batchFullSince: number | undefined;
     if (kind === 'batch') {
@@ -69,6 +70,15 @@ export class GroupReceiver {
     return true;
   }
   resume() { this.closed = false; this.schedule(); }
+  /** 一次批量接话只开启一个固定窗口。新的明确唤醒仍可重新计时。 */
+  onBatchReply(address: string, selfId: number): void {
+    const c = this.hooks.config();
+    const now = this.now();
+    if (this.closed || this.hooks.paused() || !this.hooks.allowed(address, selfId)
+      || c.receiveMode !== 'batch' || !c.followAfterBatchReply || c.followWindowMinutes <= 0
+      || (this.takeovers.get(address) ?? 0) > now) return;
+    this.takeovers.set(address, now + c.followWindowMinutes * 60000);
+  }
   stop() {
     this.closed = true;
     if (this.timer) clearTimeout(this.timer);
@@ -98,8 +108,9 @@ export class GroupReceiver {
     if (kind === 'batch') {
       // 唤醒优先：有 wake 待投递时，batch 的后台推送先让路，避免先推 backlog 再推 wake。
       if (this.pendingWake(items[0].address)) return Infinity;
-      const full = items.length >= c.batchMaxMessages
-        ? items.at(-1)!.batchFullSince ?? items[c.batchMaxMessages - 1].receivedAt : undefined;
+      // 群输入上限可能小于已攒满的批次。余下的分页仍按原满员时间投递。
+      const full = items.find(i => i.batchFullSince !== undefined)?.batchFullSince
+        ?? items[c.batchMaxMessages - 1]?.receivedAt;
       due = full !== undefined
         ? full + c.batchFullDelayMinutes * 60000
         : (this.lastAt.get(items[0].address) ?? items.at(-1)!.receivedAt) + c.batchSilenceMinutes * 60000;
@@ -118,8 +129,9 @@ export class GroupReceiver {
       const key = item.delivery === 'batch' ? 'batch' : `${item.event.user_id}|${item.delivery}`;
       const list = groups.get(key) ?? []; list.push(item); groups.set(key, list);
     }
-    // 唤醒优先附带未读前情，避免阈值正好到期时分成两次唤醒。
-    return [...groups.values()].sort((a,b) => Number(a[0].delivery === 'batch') - Number(b[0].delivery === 'batch'));
+    // 批量模式的唤醒会带上所有积压，避免跟进消息先占用间隔。混合模式仍按到达顺序投递。
+    const priority = { wake: c.receiveMode === 'batch' ? 0 : 1, follow: 1, idle: 1, batch: 2 };
+    return [...groups.values()].sort((a, b) => priority[a[0].delivery] - priority[b[0].delivery]);
   }
   async flushReady(onlyAddress?: string): Promise<void> {
     if (this.closed || !this.enabled() || this.hooks.paused()) { this.schedule(); return; }
@@ -128,7 +140,8 @@ export class GroupReceiver {
     for (const address of addresses) {
       if ((this.retryAt.get(address) ?? 0) > this.now()) continue;
       this.enforceBatchCap(address);
-      for (const list of this.groups(address)) {
+      const groups = this.groups(address);
+      for (const list of groups) {
         const c = this.hooks.config(), kind = list[0].delivery;
         if (this.due(list, kind) > this.now()) continue;
         if (kind === 'batch' && this.pendingWake(address)) continue;
@@ -157,6 +170,11 @@ export class GroupReceiver {
           const notices = this.inbox.all(address).filter(i => i.kind === 'notice' &&
             this.hooks.allowed(i.address, i.selfId) && this.inbox.has(i.id));
           selected = [...notices, ...page].sort((a, b) => a.id - b.id).filter(i => this.inbox.has(i.id));
+        } else if (kind === 'follow' && c.inputMinIntervalSec > 0) {
+          // 各发送者独立防抖。到期后整群合并一页，避免每位群友都要再等一个间隔。
+          selected = groups.filter(g => g[0].delivery === 'follow' && this.due(g, 'follow') <= this.now())
+            .flatMap(g => g.slice(0, c.wakeDebounceMaxMessages))
+            .filter(i => this.inbox.has(i.id)).sort((a, b) => a.id - b.id).slice(0, limit);
         } else {
           selected = page.filter(i => this.inbox.has(i.id));
         }
@@ -173,7 +191,7 @@ export class GroupReceiver {
           if (kind === 'batch' || kind === 'wake') {
             this.batchDropped.delete(address);
           }
-          // 只有真正的唤醒（@ / 唤醒关键词）才开启固定窗口；follow、idle、batch 都不续期。
+          // 普通批量投递要等模型成功回复原群后才开启接管。
           if (kind === 'wake' && c.followWindowMinutes > 0) this.takeovers.set(address, this.now() + c.followWindowMinutes * 60000);
           this.retryAt.delete(address);
           this.lastDelivery.set(address, this.now());

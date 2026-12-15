@@ -172,6 +172,72 @@ test('批量接收逐条处理图片/文件/视频/转发，只投递一次且�
   assert.deepEqual(f.events[0].meta.fileFiles,['hash.txt']);assert.deepEqual(f.events[0].meta.videoFiles,['movie.mp4']);
   assert.match(f.events[0].text,/转发正文/);assert.equal(f.world.inbox.summary().total,0);
 });
+test('默认间隔内超过批量上限时，投递最新消息并提示被挤掉的条数', async t => {
+  const f = fixture(t, 'batch', { batchMaxMessages: 2 });
+  let now = Date.now();
+  f.world.groupReceiver.hooks.now = () => now;
+  for (let id = 1; id <= 5; id++) await f.deliver(message(id));
+  assert.equal(f.events.length, 1);
+  now += 15000;
+  await f.world.groupReceiver.flushReady();
+  assert.equal(f.events.length, 2);
+  assert.deepEqual(f.events[1].meta.messageIds, ['4', '5']);
+  assert.equal(f.events[1].meta.dropped, 1);
+  assert.match(f.events[1].text, /更早 1 条已因未读上限丢弃/);
+});
+
+test('同轮看到批量消息且成功回复原群才接管，其他群、失败、沉默和丢弃均不触发', async t => {
+  const address = 'group:12345';
+  const f = fixture(t, 'batch', { groups: [12345, 67890], batchMaxMessages: 2, followWindowMinutes: 1, inputMinIntervalSec: 0 });
+  const send = f.world.tools().find((tool: any) => tool.name === 'qq_send');
+  f.world.driver.connected = true;
+  f.world.driver.callApi = async () => ({ message_id: 9001 });
+  const reply = (to: string, text: string) => send.handler({ to, text }, { role: 'main' });
+  await f.deliver(message(1));
+  await f.deliver(message(2));
+  assert.equal(f.events[0].meta.receiveKind, 'batch');
+  f.world.onEventsSettled(f.events, 'discarded');
+  await reply(address, '独立发送');
+  await f.deliver(message(3));
+  assert.equal(f.events.length, 1);
+  await f.deliver(message(4));
+  f.world.onEventsSettled([f.events[1]], 'delivered');
+  f.world.onTurnEnded();
+  await reply(address, '下一轮发送');
+  await f.deliver(message(5));
+  assert.equal(f.events.length, 2);
+  await f.deliver(message(6));
+  f.world.onEventsSettled([f.events[2]], 'delivered');
+  await reply('group:67890', '发到其他群');
+  assert.equal(f.world.groupReceiver.takeovers.size, 0);
+  f.world.driver.callApi = async () => { throw new Error('send failed'); };
+  const failed = await reply(address, '失败的消息');
+  assert.equal(failed.failed, true);
+  assert.equal(f.world.groupReceiver.takeovers.size, 0);
+  f.world.driver.callApi = async () => ({ message_id: 9002 });
+  await reply(address, '成功回复');
+  f.world.onTurnEnded();
+  await f.deliver(message(7, { user_id: 56789 }));
+  assert.equal(f.events.at(-1).meta.receiveKind, 'follow');
+});
+
+test('批量接话开关和接管时长独立生效，原有显式唤醒仍可接管', async t => {
+  for (const settings of [{ followAfterBatchReply: false, followWindowMinutes: 1 }, { followWindowMinutes: 0 }]) {
+    const f = fixture(t, 'batch', { batchMaxMessages: 2, inputMinIntervalSec: 0, ...settings });
+    f.world.driver.callApi = async () => ({ message_id: 8000 });
+    await f.deliver(message(1));
+    await f.deliver(message(2));
+    f.world.onEventsSettled(f.events, 'delivered');
+    await f.world.sendTo('group:12345', '接话');
+    await f.deliver(message(3));
+    assert.equal(f.events.length, 1);
+    await f.deliver(message(4, {message:[{type:'at',data:{qq:'10001'}}]}));
+    assert.equal(f.events.at(-1).meta.receiveKind, 'wake');
+    await f.deliver(message(5));
+    assert.equal(f.events.at(-1).meta.receiveKind, settings.followWindowMinutes ? 'follow' : 'wake');
+  }
+});
+
 test('batch 唤醒一次带上积压 notice，按时间顺序合并', async t => {
   const f=fixture(t,'batch',{batchMaxMessages:5});
   await f.deliver(message(1));
@@ -240,7 +306,9 @@ test('长文本合并转发保留引用和尾部 @，不支持时回退且正文
 test('新面板字段可编辑，唤醒提示与接收模式一致',async t=>{
   const f=fixture(t,'batch');const panel=await f.world.invoke('delivery','config',['world:qqbot','',false]);
   assert.ok(panel.properties.some((p:any)=>p.key==='worlds.qqbot.batchMaxMessages'));
-  assert.ok(panel.properties.some((p:any)=>p.key==='worlds.qqbot.batchFullDelayMinutes'));
+  assert.equal(panel.properties.find((p:any)=>p.key==='worlds.qqbot.batchFullDelayMinutes').minimum, 0);
+  assert.equal(panel.values['worlds.qqbot.followAfterBatchReply'], true);
+  assert.equal(panel.values['worlds.qqbot.inputMinIntervalSec'], 15);
   assert.ok(panel.properties.some((p:any)=>p.key==='worlds.qqbot.batchSilenceMinutes'));
   assert.ok(panel.properties.some((p:any)=>p.key==='worlds.qqbot.triggerKeywords'));
   assert.ok(panel.properties.some((p:any)=>p.key==='worlds.qqbot.groupPokeWake'));
@@ -947,7 +1015,7 @@ test('未读 newest 返回最新一页且报告跳过范围，失败保留旧积
 });
 
 test('混合模式关键词、引用自己与差集补齐；主动模式仍只入箱', async (t) => {
-  const f = fixture(t, 'hybrid', {triggerKeywords:['鱼宝', '('], replyWake:true, historyBackfillLimit:2});
+  const f = fixture(t, 'hybrid', {triggerKeywords:['鱼宝', '('], replyWake:true, historyBackfillLimit:2, inputMinIntervalSec:0});
   for (let id=1; id<=3; id++) await f.deliver(message(id));
   await f.deliver(message(4, {message:[{type:'text',data:{text:'鱼宝你好'}}]}));
   assert.equal(f.events.length,1);
@@ -1016,7 +1084,7 @@ test('改 QQ 昵称只提交 nickname，成功后同步当前账号身份', asyn
 });
 
 test('头像工具按引用原消息与图片序号选图，准确区分 image 和 emoji 目录', async t => {
-  const f = fixture(t, 'passive', { deliverImageAttachments: false });
+  const f = fixture(t, 'passive', { deliverImageAttachments: false, inputMinIntervalSec: 0 });
   const tool = f.world.tools().find((v: any) => v.name === 'qq_set_avatar');
   const call = (args: any) => tool.handler(args, {});
   const red = await sharp({ create: { width: 6, height: 3, channels: 3, background: 'red' } }).png().toBuffer();
@@ -1271,7 +1339,7 @@ test('实际 qq_send 拆句后 atPosition=tail 把 @ 放在末条文字末尾', 
 
 
 test('引用只用同账号同会话收到的快照，编号复用后旧的排队引用不能改指新人', async t => {
-  const f = fixture(t, 'passive', {groups:[12345, 54321]});
+  const f = fixture(t, 'passive', {groups:[12345, 54321], inputMinIntervalSec:0});
   let lookups = 0;
   f.world.driver.callApi = async () => { lookups++; return {message: '错误原文'}; };
   const reply = (id: number, time: number, patch = {}) => message(id, {time, message:[
@@ -1309,7 +1377,7 @@ test('引用缓存最多 2000 条，同秒编号碰撞拒绝猜测', async t => 
 });
 
 test('B站卡片保留视频链接和分P，去掉追踪参数，拒绝仿冒域名', async t => {
-  const f = fixture(t, 'passive');
+  const f = fixture(t, 'passive', {inputMinIntervalSec:0});
   for (const [i, url] of ['https://b23.tv/abc?t=foo', 'https://www.bilibili.com/video/BV1234567890?p=2&share=foo', 'https://b23.tv.evil.test/abc'].entries()) {
     const data = JSON.stringify({ prompt: '[QQ小程序]', meta: { detail_1: { title: '哔哩哔哩', desc: '视频标题', qqdocurl: url } } });
     await f.deliver(message(i+1, { message: [{type:'json', data:{data}}] }));

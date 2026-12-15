@@ -21,8 +21,81 @@ function fixture(patch = {}, file = '') {
   return { receiver,inbox,config,delivered,send, advance: (ms:number) => { now += ms; },
     pause: (v:boolean) => {paused=v;}, allow:(v:boolean)=>{allowed=v;}, fail:(v:boolean)=>{fail=v;} };
 }
+test('默认满条即投，同群下一批到 15 秒投递，其他群独立计时', async t => {
+  const f = fixture({ batchMaxMessages: 2 });
+  t.after(() => f.receiver.stop());
+  await f.send(1);
+  await f.send(2);
+  assert.deepEqual(f.delivered[0].items.map((i: any) => i.event.message_id), [1, 2]);
+  await f.send(3);
+  await f.send(4);
+  for (const id of [5, 6]) {
+    await f.receiver.accept({ post_type: 'message', message_type: 'group', group_id: 67890,
+      self_id: 10001, message_id: id, user_id: 20001, message: String(id) }, 'group:67890', false);
+  }
+  assert.equal(f.delivered[1].items[0].address, 'group:67890');
+  f.advance(14999);
+  await f.receiver.flushReady();
+  assert.equal(f.delivered.length, 2);
+  f.advance(1);
+  await f.receiver.flushReady();
+  assert.deepEqual(f.delivered[2].items.map((i: any) => i.event.message_id), [3, 4]);
+});
+
+test('满条批次超过单次条数上限，剩余消息按投递间隔继续推送', async t => {
+  const f = fixture({ batchMaxMessages: 3, inputMaxMessagesPerWindow: 2 });
+  t.after(() => f.receiver.stop());
+  await f.send(1); await f.send(2); await f.send(3);
+  assert.equal(f.delivered[0].items.length, 2);
+  f.advance(15000);
+  await f.receiver.flushReady();
+  assert.equal(f.delivered[1].items[0].event.message_id, 3);
+  assert.equal(f.inbox.summary().total, 0);
+});
+
+test('批量接话后合并不同群友的跟进，继续接话不延长窗口，新唤醒可重新计时', async t => {
+  const f = fixture({ followWindowMinutes: 1 });
+  t.after(() => f.receiver.stop());
+  await f.send(1); await f.send(2); await f.send(3);
+  f.receiver.onBatchReply(address, 10001);
+  f.advance(2000);
+  await f.send(4, false, 50001);
+  await f.send(5, false, 50002);
+  assert.equal(f.delivered.length, 1);
+  f.advance(13000);
+  await f.receiver.flushReady();
+  assert.equal(f.delivered[1].kind, 'follow');
+  assert.deepEqual(f.delivered[1].items.map((i: any) => i.event.message_id), [4, 5]);
+  f.receiver.onBatchReply(address, 10001);
+  f.advance(45000);
+  await f.send(6);
+  assert.equal(f.inbox.pending(address)[0].delivery, 'batch');
+  await f.send(7, true);
+  assert.equal(f.delivered.at(-1).kind, 'wake');
+  f.advance(15000);
+  await f.send(8, false, 50003);
+  assert.equal(f.delivered.at(-1).kind, 'follow');
+});
+
+test('同群间隔内有跟进和新的明确唤醒时，一次投递并重新开始接管', async t => {
+  const f = fixture({ followWindowMinutes: 1 });
+  t.after(() => f.receiver.stop());
+  await f.send(1, true);
+  f.advance(1000);
+  await f.send(2, false, 50001);
+  await f.send(3, true, 50002);
+  f.advance(14000);
+  await f.receiver.flushReady();
+  assert.equal(f.delivered.length, 2);
+  assert.equal(f.delivered[1].kind, 'wake');
+  assert.deepEqual(f.delivered[1].items.map((i: any) => i.event.message_id), [2, 3]);
+  f.advance(50000);
+  await f.send(4);
+  assert.equal(f.delivered.at(-1).kind, 'follow');
+});
+
 test('batch 上限/满后延迟/失败重试：仅成功后删除未读，不丢失或重复', async t => {
-  const f=fixture();t.after(()=>f.receiver.stop());
+  const f=fixture({batchFullDelayMinutes:7});t.after(()=>f.receiver.stop());
   await f.send(1);await f.send(2);assert.equal(f.delivered.length,0);
   f.fail(true);await f.send(3);assert.equal(f.inbox.summary().total,3);
   f.advance(7*60000+1);await f.receiver.flushReady();assert.equal(f.delivered.length,0);
@@ -54,12 +127,12 @@ test('满员后滚动淘汰并重启，仍从首次攒满时起算', async t => 
   const dir = mkdtempSync(join(tmpdir(), 'qq-batch-restart-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const file = join(dir, 'inbox.json');
-  const first = fixture({ batchMaxMessages: 2 }, file);
+  const first = fixture({ batchMaxMessages: 2, batchFullDelayMinutes: 7 }, file);
   await first.send(1); await first.send(2);
   first.advance(6 * 60000);
   await first.send(3); await first.send(4);
   first.receiver.stop();
-  const restored = fixture({ batchMaxMessages: 2 }, file);
+  const restored = fixture({ batchMaxMessages: 2, batchFullDelayMinutes: 7 }, file);
   t.after(() => restored.receiver.stop());
   restored.advance(7 * 60000 - 1);
   await restored.receiver.flushReady();
@@ -82,7 +155,7 @@ test('临时接管固定窗口：follow 不续期，到期回未读，新唤醒�
   assert.equal(until(),1121000);
 });
 test('接管中同一发送者的新唤醒独立成组，不被待投递 follow 吞掉', async t => {
-  const f=fixture({receiveMode:'hybrid',followWindowMinutes:1,wakeDebounceSeconds:10,wakeDebounceMaxMessages:50});
+  const f=fixture({receiveMode:'hybrid',followWindowMinutes:1,wakeDebounceSeconds:10,wakeDebounceMaxMessages:50,inputMinIntervalSec:0});
   t.after(()=>f.receiver.stop());
   const until=()=> (f.receiver as any).takeovers.get(address);
   await f.send(1,true,20001);f.advance(10000);await f.receiver.flushReady();
@@ -94,7 +167,7 @@ test('接管中同一发送者的新唤醒独立成组，不被待投递 follow 
   assert.equal(until(),1083000);
 });
 test('batch 满上限后固定 7 分钟，新消息不续期且只保留最新上限条', async t => {
-  const f=fixture({batchMaxMessages:3});t.after(()=>f.receiver.stop());
+  const f=fixture({batchMaxMessages:3,batchFullDelayMinutes:7});t.after(()=>f.receiver.stop());
   await f.send(1);await f.send(2);await f.send(3);
   f.advance(6*60000);await f.receiver.flushReady();assert.equal(f.delivered.length,0);
   await f.send(4); // 满员后继续来消息：丢最旧，fullAt 不重置
@@ -103,7 +176,7 @@ test('batch 满上限后固定 7 分钟，新消息不续期且只保留最新�
   assert.equal(f.delivered[0].info.dropped,1);
 });
 test('batch 唤醒优先于满后推送：一次推完全部并取消后台计时', async t => {
-  const f=fixture({batchMaxMessages:3,wakeDebounceSeconds:0});t.after(()=>f.receiver.stop());
+  const f=fixture({batchMaxMessages:3,wakeDebounceSeconds:0,batchFullDelayMinutes:7});t.after(()=>f.receiver.stop());
   await f.send(1);await f.send(2);await f.send(3);f.advance(6*60000);
   await f.send(4,true);
   assert.equal(f.delivered.length,1);assert.equal(f.delivered[0].kind,'wake');
@@ -112,7 +185,7 @@ test('batch 唤醒优先于满后推送：一次推完全部并取消后台计�
   assert.equal(f.inbox.summary().total,0);
 });
 test('batch 上限只限制普通消息，notice 另算', async t => {
-  const f=fixture({batchMaxMessages:2});t.after(()=>f.receiver.stop());
+  const f=fixture({batchMaxMessages:2,batchFullDelayMinutes:7});t.after(()=>f.receiver.stop());
   f.inbox.add(address,{kind:'notice',event:{post_type:'notice',notice_type:'group_recall',group_id:12345,user_id:23456,self_id:10001,message_id:99}},10001);
   await f.send(1);await f.send(2);await f.send(3);
   assert.equal(f.inbox.pending(address).length,2);
@@ -138,7 +211,7 @@ test('batch 唤醒一次推完全部消息与 notice，并清空未读', async t
 });
 
 test('原有群输入最小间隔仍约束批量投递，旧普通未读不遮挡自动队列', async t => {
-  const f=fixture({batchMaxMessages:1,inputMinIntervalSec:600});t.after(()=>f.receiver.stop());
+  const f=fixture({batchMaxMessages:1,inputMinIntervalSec:600,batchFullDelayMinutes:7});t.after(()=>f.receiver.stop());
   f.inbox.add(address,{kind:'message',event:{post_type:'message',message_type:'group',self_id:10001,message_id:99,message:[{type:'text',data:{text:'x'.repeat(70000)}}]}},10001);
   await f.send(1);f.advance(7*60000+1);await f.receiver.flushReady();assert.equal(f.delivered.length,1);
   await f.send(2);f.advance(7*60000);await f.receiver.flushReady();assert.equal(f.delivered.length,1);

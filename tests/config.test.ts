@@ -2,6 +2,20 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { normalizeConfig, keywordList, QQ_DEFAULTS, toIds } from '../src/config.ts';
 
+test('群投递默认间隔 15 秒、满条即投，保留已保存的延迟、关闭值及短延迟', () => {
+  const defaults = normalizeConfig({});
+  assert.equal(defaults.inputMinIntervalSec, 15);
+  assert.equal(defaults.batchFullDelayMinutes, 0);
+  assert.equal(defaults.followAfterBatchReply, true);
+  assert.equal(defaults.followWindowMinutes, 0);
+  for (const minutes of [0, 1, 6, 7, 720]) {
+    const saved = normalizeConfig({ batchFullDelayMinutes: minutes, inputMinIntervalSec: 0, followAfterBatchReply: false });
+    assert.equal(saved.batchFullDelayMinutes, minutes);
+    assert.equal(saved.inputMinIntervalSec, 0);
+    assert.equal(saved.followAfterBatchReply, false);
+  }
+});
+
 test('关键词热更新为字符串时按分隔符拆词，不得逐字展开', () => {
   const cfg = { triggerKeywords: '小鲤鱼,@全体成员', wakeWords: '' } as any;
   const words = keywordList(cfg);

@@ -69,7 +69,7 @@ export interface QQWorldConfig {
   pausedPrivates: string | number[];
   /** 私聊聚合窗口（ms），fat-fish PRIVATE_AGGREGATION_WINDOW。 */
   privateAggregationWindow: number;
-  /** passive 保持自动投递；active 完全主动查收；hybrid 仅私聊/@自己/戳自己实时投递；batch 与 hybrid 分流相同，普通群消息进入每群独立上限的备份箱，满后固定延迟或未满沉默超时合并投递。 */
+  /** passive 自动投递，active 主动查收，hybrid 私聊和唤醒优先投递，batch 额外按群积攒并投递普通群消息。 */
   receiveMode: 'passive' | 'active' | 'hybrid' | 'batch';
   /** 群聊唤醒词：群消息正文命中任一词时等同被 @——实时投递并触发回复，不参与批量合批。
    * 多个词用逗号/顿号/分号/空格分隔；匹配不区分大小写；空=关闭。只在 hybrid/batch 模式下生效。 */
@@ -78,8 +78,10 @@ export interface QQWorldConfig {
   batchMaxMessages: number;
   /** @deprecated batch 已改为“满后延迟 + 未满沉默”，此键不再参与投递；保留仅为兼容旧配置。 */
   batchWindowMinutes: number;
-  /** batch 满后的固定延迟（分钟）：达到未读上限后至少等这么多分钟才推送；不再被新消息续期。最小 7，最大 720，默认 7。 */
+  /** batch 满后的固定延迟（分钟），0 表示只受群聊输入最小间隔约束。 */
   batchFullDelayMinutes: number;
+  /** 批量消息送达模型后，向原群成功接话时开启固定接管窗口。 */
+  followAfterBatchReply: boolean;
   /** batch 未满时的沉默推送（分钟）：未达到上限时，最后一条普通消息后静默这么多分钟推送一次。1–1440，默认 30。 */
   batchSilenceMinutes: number;
   /** 临时接管时长（分钟）：被 @/唤醒词（及开启的引用唤醒）叫醒后，整个群进入固定窗口；普通消息不续期。0=关闭，1–720，默认 0。 */
@@ -397,7 +399,7 @@ export const QQ_DEFAULTS: QQWorldConfig = {
   sendEndsTurn: true,
   directMemberEvents: false,
   historyBackfillLimit: 0,
-  inputMinIntervalSec: 0,
+  inputMinIntervalSec: 15,
   inputMaxMessagesPerWindow: 20,
   gapRecovery: {
     enabled: true,
@@ -408,7 +410,8 @@ export const QQ_DEFAULTS: QQWorldConfig = {
   wakeWords: '',
   batchMaxMessages: 20,
   batchWindowMinutes: 10,
-  batchFullDelayMinutes: 7,
+  batchFullDelayMinutes: 0,
+  followAfterBatchReply: true,
   batchSilenceMinutes: 30,
   followWindowMinutes: 0,
   wakeContextMessages: 20,
@@ -642,15 +645,19 @@ export const QQ_CONFIG_GROUP: ConfigGroup = {
       'worlds.qqbot.pausedPrivates': { type: 'string', title: '暂停监听的私聊', 'x-hot': true, 'x-hidden': true, description: '已加入监听目录但暂时取消监听的私聊 QQ；由「连接与监听」页维护。' } as any,
       'worlds.qqbot.receiveMode': {
         type: 'string', title: '消息接收模式', enum: ['hybrid', 'batch', 'active', 'passive'], 'x-hot': false,
-        description: 'hybrid=混合（默认），私聊/@自己/戳自己实时投递，其余主动查收；batch=批量投递，分流规则同 hybrid，普通群消息先存每群独立上限的未读箱，满上限后固定延迟推送、未满则按沉默时间推送（@自己/私聊/戳自己/唤醒词仍实时，唤醒时一次推完全部积压；未读箱里已手动读过的不会重复投递；缓冲随未读箱保存，重启后继续计时）；active=主动查收，私聊、群聊、@、戳一戳和空间评论只存未读箱，不逐条唤醒；passive=被动投递，沿用原自动投递行为。主动模式同时暂停随机主动闲聊和空间自动发帖/回复；明确设置的闹钟仍生效。未读箱没有默认定时唤醒，可由 bot 通过 qq_inbox 预约一次查收提醒。改完重启扩展。',
+        description: 'hybrid=混合（默认），私聊、@自己、戳自己优先投递，其余主动查收。batch=批量投递，普通群消息按群积攒，满条或未满但群里安静一段时间后推送。唤醒时一次推完积压，重启后未读继续计时。active=主动查收，消息和空间评论只存未读箱，暂停随机主动闲聊和空间自动发帖或回复，明确设置的闹钟仍生效。passive=被动投递，消息自动投递。改完重启扩展。',
       },
       'worlds.qqbot.batchMaxMessages': {
         type: 'integer', title: '批量·未读上限（条）', minimum: 1, maximum: 200, 'x-hot': true,
-        description: 'batch 模式专用：每个群最多保留多少条普通群消息；达到上限后继续来消息会丢弃最旧的一条，并开始计算「满后延迟」。默认 20；调小=更省但更容易丢消息，调大=保留更多但单次推送更重。改完即时生效。',
+        description: '每群积攒到此条数就触发批量投递，默认 20 条。等待投递期间若继续收到消息，按上限保留最新消息。',
       },
       'worlds.qqbot.batchFullDelayMinutes': {
-        type: 'integer', title: '批量·满后延迟（分钟，最低 7）', minimum: 7, maximum: 720, 'x-hot': true,
-        description: 'batch 模式专用：未读达到上限后，固定等这么多分钟再推送一次。这个窗口不会被新消息续期；期间继续来消息只会替换为更新的消息，旧消息按上限丢弃。最低 7 分钟，默认 7。改完即时生效。',
+        type: 'integer', title: '批量·满后延迟（分钟）', minimum: 0, maximum: 720, 'x-hot': true,
+        description: '默认 0，满条后立即安排投递。设为正数时从首次攒满起等待指定分钟数，新消息不会重新计时。仍遵守群聊输入最小间隔。',
+      },
+      'worlds.qqbot.followAfterBatchReply': {
+        type: 'boolean', title: '批量回复后临时接管', 'x-hot': true,
+        description: '默认开启。模型看到批量消息并在本轮成功回复原群后，按「唤醒后临时接管」的时长跟进全群消息。时长为 0 时关闭。普通消息和继续回复均不延长接管时间。',
       },
       'worlds.qqbot.batchSilenceMinutes': {
         type: 'integer', title: '批量·未满沉默推送（分钟）', minimum: 1, maximum: 1440, 'x-hot': true,
@@ -658,7 +665,7 @@ export const QQ_CONFIG_GROUP: ConfigGroup = {
       },
       'worlds.qqbot.followWindowMinutes': {
         type: 'integer', title: '唤醒后临时接管·固定分钟', minimum: 0, maximum: 720, 'x-hot': true,
-        description: '被 @、唤醒关键词（以及开启后的引用唤醒）叫醒之后，整个群进入临时模式：该群所有消息（不分发送者、不需 @）都直接实时投递，不进批量缓冲。窗口从唤醒投递成功时开始计时，固定这么多分钟；普通消息只享受窗口，不会顺延；到点自动解除，恢复普通批量/查收。注意是「会话级」接管，不是只跟叫醒你的那个人。沉默唤醒不会启动接管。0=关闭临时接管（叫醒后只投一条）。默认 0（关闭）。改完即时生效，接管状态只在内存、重启清零。',
+        description: '默认 0 分钟，关闭临时接管。设为正数后，唤醒投递成功时开始跟进整个群，各群友的消息遵守防抖和群聊输入最小间隔。批量回复后的接管也用这个时长。普通消息和接话不会续期，新的明确唤醒可以重新计时。重启后窗口清零。',
       },
       'worlds.qqbot.wakeContextMessages': {
         type: 'integer', title: '混合模式唤醒附带上下文条数（已废弃）', minimum: 0, maximum: 200, 'x-hot': true, 'x-hidden': true,
@@ -688,7 +695,7 @@ export const QQ_CONFIG_GROUP: ConfigGroup = {
       'worlds.qqbot.groupPokeWake': { type: 'boolean', title: '群聊戳 bot 视为唤醒', 'x-hot': true, description: '开启后，群里戳 bot 自己按 @ 唤醒逻辑处理：按发送者防抖、一次推完当前 batch 积压与 notice、取消满计时，并按 followWindowMinutes 进入固定接管。默认关闭。' },
       'worlds.qqbot.directMemberEvents': { type: 'boolean', title: '群成员加入/退出直投', 'x-hot': true, description: '开启后，群成员加入/退出直接投递为 qq.member 事件；关闭时仍进入未读箱（active 模式同样适用本开关）。默认关闭。' },
       'worlds.qqbot.historyBackfillLimit': { type: 'integer', title: '群聊唤醒附带新近消息', minimum: 0, maximum: 50, 'x-hot': true, description: '每次唤醒附带上次投递以来最多多少条群聊正文，0默认关闭，建议20；超出部分明确提示省略条数。' },
-      'worlds.qqbot.inputMinIntervalSec': { type: 'integer', title: '群聊输入最小间隔(秒)', minimum: 0, maximum: 3600, 'x-hot': true, description: '0关闭；间隔内的召唤先存未读箱，到期合并新近文字并投递最后一条召唤。私聊保持实时。' },
+      'worlds.qqbot.inputMinIntervalSec': { type: 'integer', title: '群聊输入最小间隔(秒)', minimum: 0, maximum: 3600, 'x-hot': true, description: '同一群两次消息投递的最小间隔，默认 15 秒，0 关闭。首批无需等待，各群独立计时，私聊不受影响。' },
       'worlds.qqbot.inputMaxMessagesPerWindow': { type: 'integer', title: '输入窗口最多附带条数', minimum: 1, maximum: 50, 'x-hot': true, description: '开启输入节流时，单次投递最多含多少条消息（含最后一条触发消息）；更早内容保留在未读箱。' },
       'worlds.qqbot.gapRecovery.groupStaleMinutes': {
         type: 'integer', title: '群聊补档时限(分钟)', minimum: 1, maximum: 1440, 'x-hot': true,
@@ -818,6 +825,7 @@ export const QQ_PATCH_KEYS: string[] = [
   'inputMaxMessagesPerWindow',
   'batchMaxMessages',
   'batchFullDelayMinutes',
+  'followAfterBatchReply',
   'batchSilenceMinutes',
   'followWindowMinutes',
   'wakeContextMessages',
@@ -976,7 +984,7 @@ export function normalizeConfig(raw: QQConfigSection): QQWorldConfig {
   c.historyBackfillLimit = typeof c.historyBackfillLimit === 'number' && Number.isFinite(c.historyBackfillLimit)
     ? Math.max(0, Math.min(50, Math.floor(c.historyBackfillLimit))) : QQ_DEFAULTS.historyBackfillLimit;
   c.inputMinIntervalSec = typeof c.inputMinIntervalSec === 'number' && Number.isFinite(c.inputMinIntervalSec)
-    ? Math.max(0, Math.min(3600, c.inputMinIntervalSec)) : 0;
+    ? Math.max(0, Math.min(3600, c.inputMinIntervalSec)) : QQ_DEFAULTS.inputMinIntervalSec;
   c.inputMaxMessagesPerWindow = typeof c.inputMaxMessagesPerWindow === 'number' && Number.isFinite(c.inputMaxMessagesPerWindow)
     ? Math.max(1, Math.min(50, Math.floor(c.inputMaxMessagesPerWindow))) : 20;
   // gapRecovery 子对象原地合并，保持引用身份（x-hot 生效）
@@ -994,7 +1002,8 @@ export function normalizeConfig(raw: QQConfigSection): QQWorldConfig {
   c.wakeWords = typeof c.wakeWords === 'string' ? c.wakeWords.slice(0, 200) : QQ_DEFAULTS.wakeWords;
   if (!Number.isInteger(c.batchMaxMessages) || c.batchMaxMessages < 1 || c.batchMaxMessages > 200) c.batchMaxMessages = QQ_DEFAULTS.batchMaxMessages;
   if (!Number.isInteger(c.batchWindowMinutes) || c.batchWindowMinutes < 1 || c.batchWindowMinutes > 720) c.batchWindowMinutes = QQ_DEFAULTS.batchWindowMinutes;
-  if (!Number.isInteger(c.batchFullDelayMinutes) || c.batchFullDelayMinutes < 7 || c.batchFullDelayMinutes > 720) c.batchFullDelayMinutes = QQ_DEFAULTS.batchFullDelayMinutes;
+  if (!Number.isInteger(c.batchFullDelayMinutes) || c.batchFullDelayMinutes < 0 || c.batchFullDelayMinutes > 720) c.batchFullDelayMinutes = QQ_DEFAULTS.batchFullDelayMinutes;
+  if (typeof c.followAfterBatchReply !== 'boolean') c.followAfterBatchReply = QQ_DEFAULTS.followAfterBatchReply;
   if (!Number.isInteger(c.batchSilenceMinutes) || c.batchSilenceMinutes < 1 || c.batchSilenceMinutes > 1440) c.batchSilenceMinutes = QQ_DEFAULTS.batchSilenceMinutes;
   if (!Number.isInteger(c.followWindowMinutes) || c.followWindowMinutes < 0 || c.followWindowMinutes > 720) c.followWindowMinutes = QQ_DEFAULTS.followWindowMinutes;
   if (!Number.isInteger(c.wakeContextMessages) || c.wakeContextMessages < 0 || c.wakeContextMessages > 200) c.wakeContextMessages = QQ_DEFAULTS.wakeContextMessages;

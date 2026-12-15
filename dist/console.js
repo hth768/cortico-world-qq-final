@@ -569,7 +569,7 @@ var DELIVERY_MODES = [
   {
     value: "passive",
     label: "\u88AB\u52A8\u6295\u9012",
-    summary: "\u6536\u5230\u6D88\u606F\u5C31\u6CBF\u7528\u539F\u6765\u7684\u81EA\u52A8\u6295\u9012\u884C\u4E3A\uFF1A\u4E0D\u7F13\u51B2\u3001\u4E0D\u4E3B\u52A8\u67E5\u6536\uFF0C\u9002\u5408\u5E0C\u671B\u4FDD\u6301\u5373\u65F6\u54CD\u5E94\u7684\u7528\u6CD5\u3002"
+    summary: "\u76D1\u542C\u7684\u6D88\u606F\u81EA\u52A8\u6295\u9012\uFF0C\u7FA4\u804A\u6309\u6700\u5C0F\u6295\u9012\u95F4\u9694\u5408\u5E76\u6D88\u606F\uFF0C\u65E0\u9700 bot \u4E3B\u52A8\u67E5\u6536\u3002"
   },
   {
     value: "active",
@@ -579,12 +579,12 @@ var DELIVERY_MODES = [
   {
     value: "hybrid",
     label: "\u6DF7\u5408\u6A21\u5F0F",
-    summary: "\u79C1\u804A\u3001@\u3001\u5524\u9192\u8BCD\u3001\u5F15\u7528\u5524\u9192\u3001\u6233\u4E00\u6233\u548C\u4E34\u65F6\u63A5\u7BA1\u5B9E\u65F6\u6295\u9012\uFF1B\u5176\u4F59\u7FA4\u6D88\u606F\u8FDB\u672A\u8BFB\u7BB1\uFF0C\u7B49 bot \u4E3B\u52A8\u67E5\u6536\u3002"
+    summary: "\u79C1\u804A\u76F4\u63A5\u6295\u9012\uFF0C\u7FA4\u91CC\u7684 @\u3001\u5524\u9192\u8BCD\u3001\u5F15\u7528\u5524\u9192\u3001\u6233\u4E00\u6233\u548C\u4E34\u65F6\u63A5\u7BA1\u6309\u7FA4\u804A\u6295\u9012\u95F4\u9694\u5904\u7406\u3002\u5176\u4F59\u7FA4\u6D88\u606F\u8FDB\u672A\u8BFB\u7BB1\uFF0C\u7B49 bot \u4E3B\u52A8\u67E5\u6536\u3002"
   },
   {
     value: "batch",
     label: "\u6279\u91CF\u6295\u9012",
-    summary: "\u5206\u6D41\u89C4\u5219\u540C\u6DF7\u5408\uFF1B\u666E\u901A\u7FA4\u6D88\u606F\u5148\u5B58\u8FDB\u6BCF\u7FA4\u72EC\u7ACB\u672A\u8BFB\u7BB1\uFF0C\u6EE1\u4E0A\u9650\u540E\u56FA\u5B9A\u5EF6\u8FDF\u63A8\u9001\uFF0C\u672A\u6EE1\u5219\u6309\u6C89\u9ED8\u65F6\u95F4\u63A8\u9001\uFF0C\u5524\u9192\u65F6\u4E00\u6B21\u63A8\u5B8C\u79EF\u538B\u3002"
+    summary: "\u666E\u901A\u7FA4\u6D88\u606F\u6309\u7FA4\u79EF\u6512\uFF0C\u6EE1\u6761\u6216\u7FA4\u804A\u5B89\u9759\u4E00\u6BB5\u65F6\u95F4\u540E\u6295\u9012\u3002\u88AB\u5524\u9192\u65F6\u4E00\u6B21\u5E26\u4E0A\u79EF\u538B\u6D88\u606F\u3002"
   }
 ];
 function fixedOffsetZone(hours) {
@@ -790,7 +790,10 @@ var deliveryPanel = {
         summary.className = "delivery-summary";
         const refreshSummary = () => {
           const n = (key) => Number(values[key] ?? 0);
-          summary.textContent = `\u6BCF\u7FA4\u6700\u591A ${n("worlds.qqbot.batchMaxMessages")} \u6761\uFF1B\u6EE1\u540E\u56FA\u5B9A\u7B49 ${n("worlds.qqbot.batchFullDelayMinutes")} \u5206\u949F\u63A8\u9001\uFF1B\u672A\u6EE1\u5219\u6C89\u9ED8 ${n("worlds.qqbot.batchSilenceMinutes")} \u5206\u949F\u540E\u5408\u5E76\u63A8\u9001\uFF1B\u5524\u9192\u65F6\u4E00\u6B21\u63A8\u5B8C\u5168\u90E8\u79EF\u538B\u3002`;
+          const delay = n("worlds.qqbot.batchFullDelayMinutes");
+          const interval = n("worlds.qqbot.inputMinIntervalSec");
+          const timing = delay > 0 ? `\u6EE1\u540E\u7B49 ${delay} \u5206\u949F\u6295\u9012` : "\u6EE1\u6761\u5373\u6295";
+          summary.textContent = `\u6BCF\u7FA4\u6700\u591A ${n("worlds.qqbot.batchMaxMessages")} \u6761\uFF0C${timing}\u3002\u672A\u6EE1\u65F6\uFF0C\u7FA4\u91CC\u5B89\u9759 ${n("worlds.qqbot.batchSilenceMinutes")} \u5206\u949F\u540E\u5408\u5E76\u6295\u9012\u3002` + (interval > 0 ? `\u540C\u7FA4\u4E24\u6B21\u6295\u9012\u81F3\u5C11\u95F4\u9694 ${interval} \u79D2\u3002` : "");
         };
         onValuesChanged = refreshSummary;
         refreshSummary();
@@ -802,7 +805,7 @@ var deliveryPanel = {
         core.className = "delivery-param-grid";
         for (const field of [
           compactNumber("worlds.qqbot.batchMaxMessages", "\u672A\u8BFB\u4E0A\u9650", "\u6761", "\u6BCF\u7FA4\u6700\u591A\u4FDD\u7559"),
-          compactNumber("worlds.qqbot.batchFullDelayMinutes", "\u6EE1\u540E\u5EF6\u8FDF", "\u5206\u949F", "\u8FBE\u5230\u4E0A\u9650\u540E\u56FA\u5B9A\u7B49\u5F85"),
+          compactNumber("worlds.qqbot.batchFullDelayMinutes", "\u6EE1\u540E\u5EF6\u8FDF", "\u5206\u949F", "0 = \u6EE1\u6761\u5373\u6295"),
           compactNumber("worlds.qqbot.batchSilenceMinutes", "\u672A\u6EE1\u6C89\u9ED8\u63A8\u9001", "\u5206\u949F", "\u6700\u540E\u4E00\u6761\u540E\u9759\u9ED8\u591A\u4E45")
         ]) {
           if (field) core.appendChild(field);
@@ -826,7 +829,8 @@ var deliveryPanel = {
           if (field) wakeLeft.appendChild(field);
         }
         for (const field of [
-          compactNumber("worlds.qqbot.followWindowMinutes", "\u5524\u9192\u540E\u4E34\u65F6\u63A5\u7BA1", "\u5206\u949F", "0 = \u5173\u95ED\u63A5\u7BA1"),
+          compactNumber("worlds.qqbot.followWindowMinutes", "\u5524\u9192\u540E\u4E34\u65F6\u63A5\u7BA1", "\u5206\u949F", "0 = \u5173\u95ED\u63A5\u7BA1\uFF0C\u5305\u62EC\u6279\u91CF\u56DE\u590D\u540E\u63A5\u7BA1"),
+          compactToggle("worlds.qqbot.followAfterBatchReply", "\u6279\u91CF\u56DE\u590D\u540E\u4E34\u65F6\u63A5\u7BA1", "\u6210\u529F\u56DE\u590D\u539F\u7FA4\u540E\u6309\u4E0A\u65B9\u65F6\u957F\u8DDF\u8FDB\uFF0C\u7EE7\u7EED\u63A5\u8BDD\u4E0D\u7EED\u671F"),
           compactNumber("worlds.qqbot.wakeDebounceSeconds", "\u9632\u6296\u7B49\u5F85", "\u79D2", "0 = \u5173\u95ED\u9632\u6296"),
           compactNumber("worlds.qqbot.wakeDebounceMaxMessages", "\u9632\u6296\u5C01\u9876", "\u6761", "\u540C\u4E00\u4E2A\u4EBA\u6700\u591A\u6512\u51E0\u6761")
         ]) {
@@ -997,7 +1001,7 @@ var deliveryPanel = {
       ]) {
         if (field) intervalBody.appendChild(field);
       }
-      intervalBlock.append(intervalHead, intervalBody, fieldHint("\u53EA\u4F5C\u7528\u4E8E\u7FA4\u804A\uFF1B\u95F4\u9694\u5185\u5148\u79EF\u538B\uFF0C\u5230\u671F\u5408\u5E76\uFF0C0 = \u5173\u95ED\u3002"));
+      intervalBlock.append(intervalHead, intervalBody, fieldHint("\u6BCF\u7FA4\u72EC\u7ACB\u8BA1\u65F6\uFF0C\u9ED8\u8BA4 15 \u79D2\u3002\u95F4\u9694\u5185\u5148\u79EF\u538B\uFF0C\u5230\u671F\u5408\u5E76\uFF0C0 = \u5173\u95ED\u3002"));
       const gapBlock = document.createElement("div");
       gapBlock.className = "delivery-limit-block";
       const gapHead = document.createElement("div");

@@ -198,6 +198,8 @@ export class QQWorld implements World {
    * 我们在回合收束时把模型生成的文本自动发往来源会话，避免漏发。
    */
   private readonly _pendingReplyConvs = new Set<string>();
+  /** 本轮已写入模型上下文的批量消息，按群记录接收时的账号。 */
+  private readonly batchReplyGroups = new Map<string, number>();
   private _tapBuf = '';
   private readonly _sentThisTurn = new Set<string>();
   /** 群成员昵称→QQ 缓存（懒加载，供按昵称 @人/戳人）。groupId -> (小写名->qq)。 */
@@ -255,7 +257,7 @@ export class QQWorld implements World {
       allowed: (address, selfId) => this.inboxAllowed(address, selfId),
       paused: () => this.stopped || !this.host || !this.identity || ((this.host as WorldHost & { isPaused?: () => boolean }).isPaused?.() ?? false),
       enqueue: task => this.enqueue(task),
-      deliver: (items, kind, valid) => this.deliverGroupItems(items, kind, valid),
+      deliver: (items, kind, valid, info) => this.deliverGroupItems(items, kind, valid, info),
       log: (kind, address, count) => {
         this.log.info('群消息投递', { kind, address, count });
         const file = this.config.wakeLogFile.trim();
@@ -979,6 +981,7 @@ export class QQWorld implements World {
     for (const pending of this.groupPending.values()) clearTimeout(pending.timer);
     this.groupPending.clear();
     this.groupReceiver.stop();
+    this.batchReplyGroups.clear();
     this.groupHistory.clear();
     this.stickers?.flush();
     this.images?.flush();
@@ -1001,8 +1004,22 @@ export class QQWorld implements World {
     this.eventSockets.clear();
   }
 
+  onEventsSettled(events: readonly EventEnvelope[], outcome: 'delivered' | 'discarded'): void {
+    if (outcome !== 'delivered' || this.config.receiveMode !== 'batch') return;
+    for (const event of events) {
+      const address = event.senderKey;
+      if (event.source !== SOURCE || event.type !== 'qq.message' || !address?.startsWith('group:')) continue;
+      if (event.meta?.receiveKind === 'batch') {
+        this.batchReplyGroups.set(address, Number(event.meta.selfId) || this.identity?.selfId || 0);
+      } else if (event.meta?.receiveKind) {
+        this.batchReplyGroups.delete(address);
+      }
+    }
+  }
+
   /** 一轮自然收束：未确认的草稿只在本轮内有效（对齐内置 qq 的 onTurnEnded 作废草稿）。 */
   onTurnEnded(): void {
+    this.batchReplyGroups.clear();
     this.pendingSends.clear();
     // 重置本轮输出采样缓冲：是否发送由模型显式调 qq_send 决定，不调工具就不发，
     // 旁白或没调工具的模型正文都不应被发出去。保留字段重置，避免无限增长。
@@ -1784,7 +1801,7 @@ export class QQWorld implements World {
       type: 'qq.message', source: SOURCE, origin: 'external', ts: eventTs(this.config.timezone), senderKey: address,
       text: `【QQ群 ${conv.label}（群号 ${conv.id}）${header}】\n${context.length ? `【此前群聊片段，仅供参考】\n${context.map(i => i.text).join('\n')}\n` : ''}${events.map(e => e.text).filter(Boolean).join('\n\n')}`,
       blobs: blobs.length ? blobs : undefined,
-      meta: { conv: address, channel: 'qq', batch: kind === 'batch', batchCount: messageItems.length, noticeCount, dropped,
+      meta: { conv: address, channel: 'qq', selfId: items[0].selfId, batch: kind === 'batch', batchCount: messageItems.length, noticeCount, dropped,
         receiveKind: kind, atMe: kind !== 'batch', ...(wakeReason ? { wakeReason, wakeKeyword } : {}),
         messageIds: messageItems.map(i => i.kind === 'message' ? String(i.event.message_id ?? '') : '').filter(Boolean),
         messages: events.map(e => e.meta), fileFiles: collect('fileFiles'), fileMeta: collect('fileMeta'), videoFiles: collect('videoFiles') },
@@ -2638,8 +2655,13 @@ export class QQWorld implements World {
     }
   }
 
-  /** 统一记录 OneBot 返回的 message_id，供引用回复和合并转发使用。 */
+  /** 只在 OneBot 确认发送后处理接管，再记录可用的 message_id。 */
   private rememberSentMessage(address: string, response: unknown, ids?: string[], segments?: OneBotSegment[]): void {
+    const account = this.batchReplyGroups.get(address);
+    if (account !== undefined) {
+      this.batchReplyGroups.delete(address);
+      this.groupReceiver.onBatchReply(address, account);
+    }
     if (!response || typeof response !== 'object') return;
     const messageId = (response as { message_id?: unknown }).message_id;
     if (messageId == null) return;
@@ -4917,9 +4939,12 @@ export class QQWorld implements World {
       'qq.receiveMode': this.config.receiveMode === 'active'
         ? `主动查收：普通消息进未读箱。${this.config.alwaysDirectPrivate ? '监听的私聊消息和通知直接投递。' : ''}用 qq_inbox 的 peek 看积压，read 选会话及条数，读得越多越占上下文。是否查看和回复由你决定；不要反复查空箱。可用 plan_check 预约一次计数提醒，默认无定时查收。`
         : this.config.receiveMode === 'batch'
-          ? `批量模式：普通群消息进入每群最多 ${this.config.batchMaxMessages} 条的未读上限，满后固定等待 ${this.config.batchFullDelayMinutes} 分钟推送，未满则静默 ${this.config.batchSilenceMinutes} 分钟后推送。@、关键词、启用的引用唤醒及临时接管消息可提前到达；唤醒时会一次推完全部积压（含 notice）。根据内容决定是否接话，不必逐条回复。`
+          ? `批量模式：每群攒满 ${this.config.batchMaxMessages} 条${this.config.batchFullDelayMinutes ? `后等 ${this.config.batchFullDelayMinutes} 分钟` : '即安排'}投递，未满则安静 ${this.config.batchSilenceMinutes} 分钟后投递。`
+            + (this.config.inputMinIntervalSec ? `同群投递至少间隔 ${this.config.inputMinIntervalSec} 秒。` : '')
+            + (this.config.followAfterBatchReply && this.config.followWindowMinutes ? `回复批量消息后跟进该群 ${this.config.followWindowMinutes} 分钟。` : '')
+            + '唤醒时会带上全部积压和通知。根据内容决定是否接话，不必逐条回复。'
           : this.config.receiveMode === 'hybrid'
-          ? '混合模式：私聊、@自己、唤醒关键词、启用的引用唤醒、临时接管和戳自己实时投递，普通群消息和空间评论用 qq_inbox(peek/read) 主动查收。'
+          ? '混合模式：私聊、@自己、唤醒关键词、启用的引用唤醒、临时接管和戳自己优先投递，普通群消息和空间评论用 qq_inbox(peek/read) 主动查收。'
           : '被动投递：监听消息沿用自动投递。过去暂存的未读仍可用 qq_inbox(peek/read) 选择查看。',
       'qq.now': `当前时间：${nowStr}（时区 ${this.config.timezone}）。若用户问「现在几点」「今天星期几」「几号了」等，据此回答，不要乱编。`,
       'qq.festival': festivalLine,

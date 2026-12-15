@@ -659,7 +659,7 @@ const DELIVERY_MODES: Array<{ value: string; label: string; summary: string }> =
   {
     value: 'passive',
     label: '被动投递',
-    summary: '收到消息就沿用原来的自动投递行为：不缓冲、不主动查收，适合希望保持即时响应的用法。',
+    summary: '监听的消息自动投递，群聊按最小投递间隔合并消息，无需 bot 主动查收。',
   },
   {
     value: 'active',
@@ -669,12 +669,12 @@ const DELIVERY_MODES: Array<{ value: string; label: string; summary: string }> =
   {
     value: 'hybrid',
     label: '混合模式',
-    summary: '私聊、@、唤醒词、引用唤醒、戳一戳和临时接管实时投递；其余群消息进未读箱，等 bot 主动查收。',
+    summary: '私聊直接投递，群里的 @、唤醒词、引用唤醒、戳一戳和临时接管按群聊投递间隔处理。其余群消息进未读箱，等 bot 主动查收。',
   },
   {
     value: 'batch',
     label: '批量投递',
-    summary: '分流规则同混合；普通群消息先存进每群独立未读箱，满上限后固定延迟推送，未满则按沉默时间推送，唤醒时一次推完积压。',
+    summary: '普通群消息按群积攒，满条或群聊安静一段时间后投递。被唤醒时一次带上积压消息。',
   },
 ];
 
@@ -901,9 +901,12 @@ const deliveryPanel: WebUiPanel = {
         summary.className = 'delivery-summary';
         const refreshSummary = () => {
           const n = (key: string) => Number(values[key] ?? 0);
-          summary.textContent = `每群最多 ${n('worlds.qqbot.batchMaxMessages')} 条；满后固定等 `
-            + `${n('worlds.qqbot.batchFullDelayMinutes')} 分钟推送；未满则沉默 `
-            + `${n('worlds.qqbot.batchSilenceMinutes')} 分钟后合并推送；唤醒时一次推完全部积压。`;
+          const delay = n('worlds.qqbot.batchFullDelayMinutes');
+          const interval = n('worlds.qqbot.inputMinIntervalSec');
+          const timing = delay > 0 ? `满后等 ${delay} 分钟投递` : '满条即投';
+          summary.textContent = `每群最多 ${n('worlds.qqbot.batchMaxMessages')} 条，${timing}。未满时，群里安静 `
+            + `${n('worlds.qqbot.batchSilenceMinutes')} 分钟后合并投递。`
+            + (interval > 0 ? `同群两次投递至少间隔 ${interval} 秒。` : '');
         };
         onValuesChanged = refreshSummary;
         refreshSummary();
@@ -916,7 +919,7 @@ const deliveryPanel: WebUiPanel = {
         core.className = 'delivery-param-grid';
         for (const field of [
           compactNumber('worlds.qqbot.batchMaxMessages', '未读上限', '条', '每群最多保留'),
-          compactNumber('worlds.qqbot.batchFullDelayMinutes', '满后延迟', '分钟', '达到上限后固定等待'),
+          compactNumber('worlds.qqbot.batchFullDelayMinutes', '满后延迟', '分钟', '0 = 满条即投'),
           compactNumber('worlds.qqbot.batchSilenceMinutes', '未满沉默推送', '分钟', '最后一条后静默多久'),
         ]) {
           if (field) core.appendChild(field);
@@ -941,7 +944,8 @@ const deliveryPanel: WebUiPanel = {
           if (field) wakeLeft.appendChild(field);
         }
         for (const field of [
-          compactNumber('worlds.qqbot.followWindowMinutes', '唤醒后临时接管', '分钟', '0 = 关闭接管'),
+          compactNumber('worlds.qqbot.followWindowMinutes', '唤醒后临时接管', '分钟', '0 = 关闭接管，包括批量回复后接管'),
+          compactToggle('worlds.qqbot.followAfterBatchReply', '批量回复后临时接管', '成功回复原群后按上方时长跟进，继续接话不续期'),
           compactNumber('worlds.qqbot.wakeDebounceSeconds', '防抖等待', '秒', '0 = 关闭防抖'),
           compactNumber('worlds.qqbot.wakeDebounceMaxMessages', '防抖封顶', '条', '同一个人最多攒几条'),
         ]) {
@@ -1122,7 +1126,7 @@ const deliveryPanel: WebUiPanel = {
       ]) {
         if (field) intervalBody.appendChild(field);
       }
-      intervalBlock.append(intervalHead, intervalBody, fieldHint('只作用于群聊；间隔内先积压，到期合并，0 = 关闭。'));
+      intervalBlock.append(intervalHead, intervalBody, fieldHint('每群独立计时，默认 15 秒。间隔内先积压，到期合并，0 = 关闭。'));
 
       const gapBlock = document.createElement('div');
       gapBlock.className = 'delivery-limit-block';

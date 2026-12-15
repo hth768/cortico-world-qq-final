@@ -77,6 +77,20 @@ test('四个面板用 Cortico 控件完成设置、诊断和事件查看', async
     'worlds.qqbot.privates':'','worlds.qqbot.pausedPrivates':''});
 
   await mount('delivery');
+  const mode = root.querySelector('select');
+  change(mode, 'batch');
+  await settle();
+  assert.match(root.querySelector('.delivery-summary').textContent, /满条即投.*间隔 15 秒/);
+  const follow = select('label', '批量回复后临时接管').querySelector('input')!;
+  assert.equal(follow.checked, true);
+  follow.click();
+  await settle();
+  assert.deepEqual(writes.at(-1).patch, { 'worlds.qqbot.followAfterBatchReply': false });
+  const delay = select('.delivery-field-label', '满后延迟').closest('.delivery-field')!.querySelector('input')!;
+  change(delay, '2');
+  assert.match(root.querySelector('.delivery-summary').textContent, /满后等 2 分钟/);
+  change(delay, '0');
+  assert.deepEqual(writes.at(-1).patch, { 'worlds.qqbot.batchFullDelayMinutes': 0 });
   const keywords = [...root.querySelectorAll('textarea')].find((el: any) => el.value === '小鱼\n你好');
   assert.ok(keywords);
   change(keywords, '小鱼\n收到'); await settle();
