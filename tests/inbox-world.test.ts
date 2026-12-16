@@ -1042,6 +1042,31 @@ test('热更新 triggerKeywords 为字符串时不逐字唤醒', async (t) => {
   assert.equal(f.events.length,1);assert.equal(f.events[0].meta.wakeKeyword,'小鲤鱼');
 });
 
+test('带历史上下文只对混合模式生效：混合唤醒带此前积压，批量/被动不带', async (t) => {
+  const at = { message: [{ type: 'at', data: { qq: 10001 } }, { type: 'text', data: { text: '请看我' } }] };
+  const h = fixture(t, 'hybrid', { historyBackfillLimit: 5 });
+  await h.deliver(message(1)); // 普通消息：进未读箱，不投递
+  assert.equal(h.wakes().length, 0);
+  await h.deliver(message(2, at));
+  assert.equal(h.wakes().length, 1);
+  assert.match(h.wakes()[0].text, /群聊片段/);
+  assert.match(h.wakes()[0].text, /外部正文-1/);
+
+  // 批量：唤醒一次推完全部未读，历史里没有更早条目，不拼片段
+  const b = fixture(t, 'batch', { historyBackfillLimit: 5 });
+  await b.deliver(message(3));
+  await b.deliver(message(4, at));
+  assert.equal(b.wakes().length, 1);
+  assert.doesNotMatch(b.wakes()[0].text, /群聊片段/);
+
+  // 被动：逐条直投，不拼片段
+  const p = fixture(t, 'passive', { historyBackfillLimit: 5 });
+  await p.deliver(message(5));
+  await p.deliver(message(6));
+  assert.equal(p.wakes().length, 2);
+  assert.ok(p.wakes().every(e => !/群聊片段/.test(e.text)));
+});
+
 test('群输入节流合并到一次事件，clear 会取消待投递；私聊实时', async (t) => {
   const f=fixture(t,'passive',{inputMinIntervalSec:0.08,inputMaxMessagesPerWindow:3});
   await f.deliver(message(1));

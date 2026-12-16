@@ -38,8 +38,11 @@ export class GroupReceiver {
     if (!this.enabled() || this.closed) return false;
     const now = this.now();
     this.lastAt.set(address, now);
-    const following = c.followWindowMinutes > 0 && (this.takeovers.get(address) ?? 0) > now;
-    if (!following) this.takeovers.delete(address);
+    // 接管窗口可能由唤醒（followWindowMinutes）或批量推送（batchFollowWindowMinutes）开启，
+    // 识别时只看截止时间；两项都关掉时才立即清掉残留窗口。
+    let following = (this.takeovers.get(address) ?? 0) > now;
+    if (c.followWindowMinutes <= 0 && c.batchFollowWindowMinutes <= 0) { this.takeovers.delete(address); following = false; }
+    else if (!following) this.takeovers.delete(address);
     if (c.receiveMode !== 'batch' && !following && c.followWindowMinutes === 0 && c.wakeDebounceSeconds === 0) return false;
     // 唤醒消息单独成组：即使同一发送者还有待投递的 follow，也不能把新的 @/关键词吞成 follow。
     const held = wake ? undefined : this.items(address).find(i =>
@@ -191,8 +194,10 @@ export class GroupReceiver {
           if (kind === 'batch' || kind === 'wake') {
             this.batchDropped.delete(address);
           }
-          // 普通批量投递要等模型成功回复原群后才开启接管。
-          if (kind === 'wake' && c.followWindowMinutes > 0) this.takeovers.set(address, this.now() + c.followWindowMinutes * 60000);
+          // 唤醒开启固定窗口；batch 推送成功后再按 batchFollowWindowMinutes 补一段。
+          // 两者取较晚的截止时间，避免后发生的短窗口把长窗口缩短；follow、idle 不续期。
+          if (kind === 'wake') this.extendTakeover(address, c.followWindowMinutes);
+          if (kind === 'batch') this.extendTakeover(address, c.batchFollowWindowMinutes);
           this.retryAt.delete(address);
           this.lastDelivery.set(address, this.now());
           this.hooks.log(kind, address, selected.length);
@@ -204,6 +209,12 @@ export class GroupReceiver {
       }
     }
     this.schedule();
+  }
+  /** 开一段临时接管：分钟数 <= 0 不动；已有窗口更晚时保留更晚的截止时间。 */
+  private extendTakeover(address: string, minutes: number) {
+    if (!(minutes > 0)) return;
+    const until = this.now() + minutes * 60000;
+    this.takeovers.set(address, Math.max(this.takeovers.get(address) ?? 0, until));
   }
   private schedule() {
     if (this.timer) clearTimeout(this.timer);

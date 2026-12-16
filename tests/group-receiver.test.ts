@@ -166,6 +166,71 @@ test('接管中同一发送者的新唤醒独立成组，不被待投递 follow 
   assert.equal(f.delivered.at(-1).kind,'wake');assert.ok(until()!>first!);
   assert.equal(until(),1083000);
 });
+test('batch 满后延迟为 0：达到上限立即投递，不丢弃', async t => {
+  const f=fixture({batchMaxMessages:3,batchFullDelayMinutes:0,inputMinIntervalSec:0});t.after(()=>f.receiver.stop());
+  await f.send(1);await f.send(2);assert.equal(f.delivered.length,0);
+  await f.send(3); // 满 3 条立即推送，无需推进时间
+  assert.equal(f.delivered.length,1);
+  assert.deepEqual(f.delivered[0].items.map((i:any)=>i.event.message_id),[1,2,3]);
+  assert.equal(f.delivered[0].info.dropped,0);
+  assert.equal(f.inbox.summary().total,0);
+  await f.send(4);await f.send(5);assert.equal(f.delivered.length,1);
+  await f.send(6);
+  assert.equal(f.delivered.length,2);
+  assert.deepEqual(f.delivered[1].items.map((i:any)=>i.event.message_id),[4,5,6]);
+  assert.equal(f.delivered[1].info.dropped,0);
+});
+test('临时接管窗口内的普通消息同样走防抖，不抢在防抖结束前投递', async t => {
+  const f=fixture({receiveMode:'hybrid',followWindowMinutes:5,wakeDebounceSeconds:4,wakeDebounceMaxMessages:10,inputMinIntervalSec:0});
+  t.after(()=>f.receiver.stop());
+  await f.send(1,true);
+  f.advance(4000);await f.receiver.flushReady();
+  assert.equal(f.delivered.at(-1).kind,'wake');
+  f.advance(1000);await f.send(2,false,34567); // 接管窗口内、另一个发送者的普通消息
+  assert.equal(f.delivered.length,1,'防抖未满不得投递');
+  await f.receiver.flushReady();assert.equal(f.delivered.length,1);
+  f.advance(3999);await f.receiver.flushReady();assert.equal(f.delivered.length,1);
+  f.advance(1);await f.receiver.flushReady();
+  assert.equal(f.delivered.length,2);
+  assert.equal(f.delivered.at(-1).kind,'follow');
+  assert.deepEqual(f.delivered.at(-1).items.map((i:any)=>i.event.message_id),[2]);
+});
+test('batch 推送成功后按 batchFollowWindowMinutes 接管该群，follow 不续期', async t => {
+  const f=fixture({batchFollowWindowMinutes:2,batchFullDelayMinutes:7,inputMinIntervalSec:0});t.after(()=>f.receiver.stop());
+  const until=()=> (f.receiver as any).takeovers.get(address);
+  await f.send(1);await f.send(2);await f.send(3);
+  f.advance(7*60000);await f.receiver.flushReady();
+  assert.equal(f.delivered.at(-1).kind,'batch');
+  assert.equal(until(),1000000+7*60000+2*60000,'推送成功后才开窗口');
+  await f.send(4); // 接管中：普通消息实时投递
+  assert.equal(f.delivered.at(-1).kind,'follow');
+  assert.equal(until(),1000000+7*60000+2*60000,'follow 不续期');
+  f.advance(30000);await f.send(5);
+  assert.equal(f.delivered.at(-1).kind,'follow');
+  assert.equal(until(),1000000+7*60000+2*60000);
+  f.advance(90000);await f.send(6);await f.send(7);await f.send(8); // 到期回批量
+  assert.equal(f.delivered.length,3);
+  assert.equal(until(),undefined);
+});
+test('batch 接管与唤醒接管取较晚截止时间，短窗口不缩短长窗口', async t => {
+  const f=fixture({followWindowMinutes:1,batchFollowWindowMinutes:10,wakeDebounceSeconds:0,batchFullDelayMinutes:7,inputMinIntervalSec:0});
+  t.after(()=>f.receiver.stop());
+  const until=()=> (f.receiver as any).takeovers.get(address);
+  await f.send(1);await f.send(2);await f.send(3);
+  f.advance(7*60000);await f.receiver.flushReady();
+  assert.equal(until(),1000000+7*60000+10*60000);
+  const batchUntil=until();
+  f.advance(60000);await f.send(4,true); // 批量窗口内又来唤醒：窗口只有 1 分钟
+  assert.equal(f.delivered.at(-1).kind,'wake');
+  assert.equal(until(),batchUntil,'取较晚的截止时间，不被较短的唤醒窗口缩短');
+});
+test('batchFollowWindowMinutes=0 时批量推送后不接管', async t => {
+  const f=fixture();t.after(()=>f.receiver.stop());
+  await f.send(1);await f.send(2);await f.send(3);
+  f.advance(7*60000);await f.receiver.flushReady();
+  assert.equal(f.delivered.at(-1).kind,'batch');
+  assert.equal((f.receiver as any).takeovers.get(address),undefined);
+});
 test('batch 满上限后固定 7 分钟，新消息不续期且只保留最新上限条', async t => {
   const f=fixture({batchMaxMessages:3,batchFullDelayMinutes:7});t.after(()=>f.receiver.stop());
   await f.send(1);await f.send(2);await f.send(3);

@@ -89,3 +89,21 @@ test('旧配置按分钟显示时间，语音密钥变量在读取时去除首�
   cfg.voice.voiceApiKeySecret = '   ';
   assert.equal(normalizeConfig(cfg).voice.voiceApiKeySecret, QQ_DEFAULTS.voice.voiceApiKeySecret);
 });
+
+// 满后延迟下放到 0：0 合法且保留，负数回落默认，上限仍然 720。
+test('batchFullDelayMinutes 允许 0，负数回落默认，超过 720 回落默认', () => {
+  assert.equal(normalizeConfig({ batchFullDelayMinutes: 0 } as never).batchFullDelayMinutes, 0);
+  assert.equal(normalizeConfig({ batchFullDelayMinutes: -1 } as never).batchFullDelayMinutes, QQ_DEFAULTS.batchFullDelayMinutes);
+  assert.equal(normalizeConfig({ batchFullDelayMinutes: 721 } as never).batchFullDelayMinutes, QQ_DEFAULTS.batchFullDelayMinutes);
+});
+
+// 批量推送后接管：默认关闭；0 合法；负数/超过 720/小数回落默认。
+test('batchFollowWindowMinutes 默认 0，非法值回落默认', () => {
+  assert.equal(QQ_DEFAULTS.batchFollowWindowMinutes, 0);
+  assert.equal(normalizeConfig({} as never).batchFollowWindowMinutes, 0);
+  assert.equal(normalizeConfig({ batchFollowWindowMinutes: 15 } as never).batchFollowWindowMinutes, 15);
+  assert.equal(normalizeConfig({ batchFollowWindowMinutes: 0 } as never).batchFollowWindowMinutes, 0);
+  assert.equal(normalizeConfig({ batchFollowWindowMinutes: -1 } as never).batchFollowWindowMinutes, 0);
+  assert.equal(normalizeConfig({ batchFollowWindowMinutes: 721 } as never).batchFollowWindowMinutes, 0);
+  assert.equal(normalizeConfig({ batchFollowWindowMinutes: 1.5 } as never).batchFollowWindowMinutes, 0);
+});
