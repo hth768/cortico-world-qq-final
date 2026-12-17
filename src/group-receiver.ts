@@ -18,6 +18,7 @@ interface ReceiverHooks {
 export class GroupReceiver {
   private timer?: ReturnType<typeof setTimeout>;
   private takeovers = new Map<string, number>();
+  private pushTakeovers = new Map<string, number>();
   private lastAt = new Map<string, number>();
   private retryAt = new Map<string, number>();
   private lastDelivery = new Map<string, number>();
@@ -38,8 +39,12 @@ export class GroupReceiver {
     if (!this.enabled() || this.closed) return false;
     const now = this.now();
     this.lastAt.set(address, now);
-    const following = c.followWindowMinutes > 0 && (this.takeovers.get(address) ?? 0) > now;
-    if (!following) this.takeovers.delete(address);
+    // 分开记录，避免较早开启的推送窗口阻止首次回复接管。任一窗口还有效就跟进。
+    if (!c.followWindowMinutes || (this.takeovers.get(address) ?? 0) <= now) this.takeovers.delete(address);
+    if (c.receiveMode !== 'batch' || !c.batchFollowWindowMinutes || (this.pushTakeovers.get(address) ?? 0) <= now) {
+      this.pushTakeovers.delete(address);
+    }
+    const following = this.takeovers.has(address) || this.pushTakeovers.has(address);
     if (c.receiveMode !== 'batch' && !following && c.followWindowMinutes === 0 && c.wakeDebounceSeconds === 0) return false;
     // 唤醒消息单独成组：即使同一发送者还有待投递的 follow，也不能把新的 @/关键词吞成 follow。
     const held = wake ? undefined : this.items(address).find(i =>
@@ -83,7 +88,7 @@ export class GroupReceiver {
     this.closed = true;
     if (this.timer) clearTimeout(this.timer);
     this.timer = undefined;
-    this.takeovers.clear(); this.lastAt.clear(); this.retryAt.clear(); this.lastDelivery.clear();
+    this.takeovers.clear(); this.pushTakeovers.clear(); this.lastAt.clear(); this.retryAt.clear(); this.lastDelivery.clear();
     this.batchDropped.clear();
     this.inbox.flush();
   }
@@ -191,8 +196,10 @@ export class GroupReceiver {
           if (kind === 'batch' || kind === 'wake') {
             this.batchDropped.delete(address);
           }
-          // 普通批量投递要等模型成功回复原群后才开启接管。
-          if (kind === 'wake' && c.followWindowMinutes > 0) this.takeovers.set(address, this.now() + c.followWindowMinutes * 60000);
+          // 唤醒开启固定窗口；batch 推送成功后再按 batchFollowWindowMinutes 补一段。
+          // 两者取较晚的截止时间，避免后发生的短窗口把长窗口缩短；follow、idle 不续期。
+          if (kind === 'wake') this.extendTakeover(this.takeovers, address, c.followWindowMinutes);
+          if (kind === 'batch') this.extendTakeover(this.pushTakeovers, address, c.batchFollowWindowMinutes);
           this.retryAt.delete(address);
           this.lastDelivery.set(address, this.now());
           this.hooks.log(kind, address, selected.length);
@@ -205,13 +212,19 @@ export class GroupReceiver {
     }
     this.schedule();
   }
+  /** 开一段临时接管：分钟数 <= 0 不动；已有窗口更晚时保留更晚的截止时间。 */
+  private extendTakeover(windows: Map<string, number>, address: string, minutes: number) {
+    if (!(minutes > 0)) return;
+    const until = this.now() + minutes * 60000;
+    windows.set(address, Math.max(windows.get(address) ?? 0, until));
+  }
   private schedule() {
     if (this.timer) clearTimeout(this.timer);
     this.timer = undefined;
     if (this.closed) return;
     let next = Infinity;
     const addresses = new Set(this.inbox.summary().conversations.map(x => x.conversation));
-    for (const map of [this.lastAt, this.takeovers, this.retryAt, this.lastDelivery, this.batchDropped]) {
+    for (const map of [this.lastAt, this.takeovers, this.pushTakeovers, this.retryAt, this.lastDelivery, this.batchDropped]) {
       for (const address of map.keys()) if (!this.hooks.allowed(address, 0)) map.delete(address);
     }
     for (const address of addresses) for (const items of this.groups(address)) {

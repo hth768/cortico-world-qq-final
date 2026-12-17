@@ -1042,6 +1042,31 @@ test('热更新 triggerKeywords 为字符串时不逐字唤醒', async (t) => {
   assert.equal(f.events.length,1);assert.equal(f.events[0].meta.wakeKeyword,'小鲤鱼');
 });
 
+test('带历史上下文只对混合模式生效：混合唤醒带此前积压，批量/被动不带', async (t) => {
+  const at = { message: [{ type: 'at', data: { qq: 10001 } }, { type: 'text', data: { text: '请看我' } }] };
+  const h = fixture(t, 'hybrid', { historyBackfillLimit: 5 });
+  await h.deliver(message(1)); // 普通消息：进未读箱，不投递
+  assert.equal(h.wakes().length, 0);
+  await h.deliver(message(2, at));
+  assert.equal(h.wakes().length, 1);
+  assert.match(h.wakes()[0].text, /群聊片段/);
+  assert.match(h.wakes()[0].text, /外部正文-1/);
+
+  // 批量：唤醒一次推完全部未读，历史里没有更早条目，不拼片段
+  const b = fixture(t, 'batch', { historyBackfillLimit: 5 });
+  await b.deliver(message(3));
+  await b.deliver(message(4, at));
+  assert.equal(b.wakes().length, 1);
+  assert.doesNotMatch(b.wakes()[0].text, /群聊片段/);
+
+  // 被动：逐条直投，不拼片段
+  const p = fixture(t, 'passive', { historyBackfillLimit: 5, inputMinIntervalSec: 0 });
+  await p.deliver(message(5));
+  await p.deliver(message(6));
+  assert.equal(p.wakes().length, 2);
+  assert.ok(p.wakes().every(e => !/群聊片段/.test(e.text)));
+});
+
 test('群输入节流合并到一次事件，clear 会取消待投递；私聊实时', async (t) => {
   const f=fixture(t,'passive',{inputMinIntervalSec:0.08,inputMaxMessagesPerWindow:3});
   await f.deliver(message(1));
@@ -1560,6 +1585,26 @@ test('@全体正文单独起行，保留已有换行和空正文', async t => {
     await f.world.tools().find((x: any) => x.name === 'qq_admin').handler({ action: 'at_all', group: 12345, text }, { role: 'group:12345' });
   }
   assert.deepEqual(calls.map(m => m[1].data.text), ['\n公告', '\n公告', '\r\n公告', '\r公告', '']);
+});
+
+test('视频群白名单在下载前和回传前均生效，错误输入不会放行', async t => {
+  const f = fixture(t, 'passive', { autoVideoLink: true, videoLinkGroups: '67890', groups: [12345, 67890] });
+  let downloads = 0, sends = 0;
+  f.world.driver.callApi = async () => { sends++; };
+  f.world.fetchVideo = async (_: string, _bins: string[], _signal: AbortSignal, send: Function) => {
+    downloads++;
+    f.world.config.videoLinkGroups = '12345';
+    await send('file.mp4', Buffer.from('video'));
+  };
+  const ev = message(1, { message: [{type:'text', data:{text:'https://b23.tv/abc'}}] });
+  await f.world.autoVideo(12345, ev);
+  f.world.config.videoLinkGroups = 'invalid';
+  await f.world.autoVideo(12345, ev);
+  assert.equal(downloads, 0);
+  f.world.config.videoLinkGroups = '12345, 67890';
+  await f.world.autoVideo(67890, { ...ev, group_id: 67890 });
+  assert.equal(downloads, 1);
+  assert.equal(sends, 0);
 });
 
 test('自动视频限监听群和实时消息，明确拒绝才回退群文件，超时不重发', async t => {

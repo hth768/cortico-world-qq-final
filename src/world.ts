@@ -1758,7 +1758,8 @@ export class QQWorld implements World {
     const history = this.groupHistory.get(address) ?? [];
     const firstMessage = items.find(i => i.kind === 'message');
     const firstIndex = firstMessage ? history.findIndex(i => i.id === firstMessage.event.message_id) : -1;
-    const context = this.config.historyBackfillLimit > 0 && kind !== 'batch' && firstIndex > 0
+    // 带历史上下文是混合模式专属：batch 唤醒全量推送、passive 直投都不拼此前片段。
+    const context = this.config.receiveMode === 'hybrid' && this.config.historyBackfillLimit > 0 && kind !== 'batch' && firstIndex > 0
       ? history.slice(0, firstIndex).filter(i => i.selfId === firstMessage!.selfId).slice(-this.config.historyBackfillLimit) : [];
     for (const item of items) {
       if (!valid()) throw new Error('群消息投递条件已改变');
@@ -1976,8 +1977,13 @@ export class QQWorld implements World {
     const historyEntries = (this.groupHistory.get(conv.address) ?? []).filter(item => item.selfId === ev.self_id);
     const triggerIndex = historyEntries.findIndex(item => item.id === ev.message_id);
     const history = triggerIndex < 0 ? [] : historyEntries.slice(0, triggerIndex);
-    const backfillLimit = this.config.inputMinIntervalSec > 0 ? this.config.inputMaxMessagesPerWindow - 1 : this.config.historyBackfillLimit;
-    const backfill = !captureHost && !manual && conv.kind === 'group' && backfillLimit > 0 ? history.slice(-backfillLimit) : [];
+    // 历史上下文只服务混合模式的单条直投，active/passive/batch 都不拼。
+    // 例外：inputMinIntervalSec>0 的节流合并本来就借用这段历史把窗口内的消息并成一条，
+    // 它与 historyBackfillLimit 无关，保持不变，否则节流窗口里只剩最后一条。
+    const throttleMerge = this.config.inputMinIntervalSec > 0;
+    const backfillLimit = throttleMerge ? this.config.inputMaxMessagesPerWindow - 1 : this.config.historyBackfillLimit;
+    const backfill = !captureHost && !manual && conv.kind === 'group' && (throttleMerge || receiveMode === 'hybrid') && backfillLimit > 0
+      ? history.slice(-backfillLimit) : [];
     const historyText = backfill.length
       ? `【上次投递以来的群聊片段，按时间顺序${history.length > backfill.length ? `，更早 ${history.length - backfill.length} 条已省略` : ''}${historyEntries.length >= 200 ? '，缓冲最多保留200条，可能还有更早记录未包含' : ''}】\n${backfill.map(item => item.text).join('\n')}\n【本次触发消息】\n` : '';
     this.log.info('HANDLE_PUSH pre kind=' + conv.kind);
@@ -2839,7 +2845,12 @@ export class QQWorld implements World {
     const driver = this.driver;
     const account = this.identity?.selfId;
     const address = 'group:' + group;
+    const inVideoGroups = () => {
+      const groups = this.config.videoLinkGroups;
+      return (Array.isArray(groups) ? groups.length === 0 : !groups.trim()) || toIds(groups).includes(group);
+    };
     const allowed = () => !this.stopped && this.host && !this.host.isPaused?.() && this.config.autoVideoLink
+      && inVideoGroups()
       && this.config.receiveMode !== 'active' && driver === this.driver && account === this.identity?.selfId
       && this.isListened('group', group) && !this.checkAntiLoop(address);
     if (Date.now() < this.videoRetryAt || !driver || !account || (ev.self_id && ev.self_id !== account) || !allowed()) return;
@@ -4941,6 +4952,7 @@ export class QQWorld implements World {
         : this.config.receiveMode === 'batch'
           ? `批量模式：每群攒满 ${this.config.batchMaxMessages} 条${this.config.batchFullDelayMinutes ? `后等 ${this.config.batchFullDelayMinutes} 分钟` : '即安排'}投递，未满则安静 ${this.config.batchSilenceMinutes} 分钟后投递。`
             + (this.config.inputMinIntervalSec ? `同群投递至少间隔 ${this.config.inputMinIntervalSec} 秒。` : '')
+            + (this.config.batchFollowWindowMinutes ? `推送后跟进该群 ${this.config.batchFollowWindowMinutes} 分钟。` : '')
             + (this.config.followAfterBatchReply && this.config.followWindowMinutes ? `回复批量消息后跟进该群 ${this.config.followWindowMinutes} 分钟。` : '')
             + '唤醒时会带上全部积压和通知。根据内容决定是否接话，不必逐条回复。'
           : this.config.receiveMode === 'hybrid'

@@ -591,6 +591,70 @@ function fixedOffsetZone(hours) {
   if (hours === 0) return "UTC";
   return hours > 0 ? `Etc/GMT-${hours}` : `Etc/GMT+${Math.abs(hours)}`;
 }
+var ZONE_CITIES = {
+  [-12]: "",
+  [-11]: "Pago Pago",
+  [-10]: "Honolulu",
+  [-9]: "Anchorage",
+  [-8]: "Los Angeles",
+  [-7]: "Denver",
+  [-6]: "Chicago",
+  [-5]: "New York",
+  [-4]: "Halifax",
+  [-3]: "S\xE3o Paulo",
+  [-2]: "",
+  [-1]: "Azores",
+  0: "London",
+  1: "Paris",
+  2: "Athens",
+  3: "Moscow",
+  4: "Dubai",
+  5: "Karachi",
+  6: "Dhaka",
+  7: "Bangkok",
+  8: "Shanghai",
+  9: "Tokyo",
+  10: "Sydney",
+  11: "Noumea",
+  12: "Auckland",
+  13: "Tongatapu",
+  14: "Kiritimati"
+};
+function fixedZoneLabel(hours) {
+  const base = hours === 0 ? "UTC" : `UTC${hours > 0 ? "+" : "-"}${Math.abs(hours)}`;
+  const city = ZONE_CITIES[hours] ?? "";
+  return city ? `${base} / ${city}` : base;
+}
+function zoneOffset(zone) {
+  try {
+    const name = new Intl.DateTimeFormat("en-US", { timeZone: zone, timeZoneName: "longOffset" }).formatToParts(/* @__PURE__ */ new Date()).find((part) => part.type === "timeZoneName")?.value ?? "";
+    if (name === "GMT" || name === "UTC") return "+0";
+    const m = /^GMT([+-])(\d{1,2})(?::(\d{2}))?$/.exec(name);
+    return m ? m[1] + Number(m[2]) + (m[3] && m[3] !== "00" ? ":" + m[3] : "") : null;
+  } catch {
+    return null;
+  }
+}
+function displayZone(value) {
+  const text = value.trim();
+  const etc = /^Etc\/GMT([+-])(\d{1,2})$/.exec(text);
+  if (etc) return fixedZoneLabel(etc[1] === "-" ? Number(etc[2]) : -Number(etc[2]));
+  if (text === "UTC" || text === "Etc/UTC") return fixedZoneLabel(0);
+  if (!text.includes("/")) return text;
+  const offset = zoneOffset(text);
+  if (offset == null) return text;
+  const city = text.split("/").pop().replace(/_/g, " ");
+  return `UTC${offset} / ${city}`;
+}
+function parseZone(value) {
+  const text = value.trim();
+  const stripped = text.replace(/\s*\/\s*[^/]*$/, "");
+  const candidate = /^(?:UTC|GMT)/i.test(stripped) ? stripped : text;
+  const m = /^UTC\s*([+-])\s*(\d{1,2})$/i.exec(candidate) ?? /^GMT\s*([+-])\s*(\d{1,2})$/i.exec(candidate);
+  if (!m) return candidate === "UTC" ? "UTC" : text;
+  const hours = (m[1] === "+" ? 1 : -1) * Number(m[2]);
+  return Math.abs(hours) <= 14 ? fixedOffsetZone(hours) : text;
+}
 var deliveryPanel = {
   mount(ctx) {
     const ui = ctx.ui;
@@ -604,6 +668,8 @@ var deliveryPanel = {
     let values = {};
     let propMap = /* @__PURE__ */ new Map();
     let modeHost = null;
+    let overviewEl = null;
+    const modeItemEls = /* @__PURE__ */ new Map();
     let currentMode = "hybrid";
     let onValuesChanged = () => {
     };
@@ -780,96 +846,93 @@ var deliveryPanel = {
       const field = compactText(key, label, 1, hint);
       return field ? makeBlock(field) : null;
     };
+    const batchOverview = () => {
+      const n = (key) => Number(values["worlds.qqbot." + key] ?? 0);
+      const interval = n("inputMinIntervalSec");
+      const delay = n("batchFullDelayMinutes");
+      const push = n("batchFollowWindowMinutes");
+      const reply = values["worlds.qqbot.followAfterBatchReply"] && n("followWindowMinutes");
+      return [
+        `\u6BCF\u7FA4\u4FDD\u7559\u6700\u65B0 ${n("batchMaxMessages")} \u6761\uFF0C${delay ? "\u6EE1\u540E\u7B49 " + delay + " \u5206\u949F" : "\u6EE1\u6761\u5373\u6295"}\uFF0C${interval ? "\u540C\u7FA4\u6700\u5C0F\u95F4\u9694 " + interval + " \u79D2" : "\u4E0D\u9650\u95F4\u9694"}\u3002`,
+        `\u672A\u6EE1\u65F6\uFF0C\u5B89\u9759 ${n("batchSilenceMinutes")} \u5206\u949F\u540E\u6295\u9012\u3002`,
+        push ? `\u63A8\u9001\u6210\u529F\u540E\u63A5\u7BA1 ${push} \u5206\u949F\u3002` : "\u63A8\u9001\u540E\u4E0D\u81EA\u52A8\u63A5\u7BA1\u3002",
+        reply ? `\u6210\u529F\u56DE\u590D\u539F\u7FA4\u540E\u63A5\u7BA1 ${reply} \u5206\u949F\u3002` : "\u56DE\u590D\u540E\u4E0D\u53E6\u5F00\u63A5\u7BA1\u7A97\u53E3\u3002"
+      ].join("\n");
+    };
+    const blockShell = (titleText, ...children) => {
+      const block = document.createElement("div");
+      block.className = "delivery-block";
+      const head = document.createElement("div");
+      head.className = "delivery-block-head";
+      head.textContent = titleText;
+      block.append(head, ...children);
+      return block;
+    };
+    const wakeTakeoverColumn = () => {
+      const fields = [
+        compactText("worlds.qqbot.triggerKeywords", "\u5524\u9192\u5173\u952E\u8BCD", 2, "\u9017\u53F7\u6216\u6362\u884C\u5206\u9694\uFF1B\u7559\u7A7A\u5173\u95ED"),
+        compactNumber("worlds.qqbot.followWindowMinutes", "\u5524\u9192\u540E\u63A5\u7BA1", "\u5206\u949F"),
+        currentMode === "batch" ? compactToggle("worlds.qqbot.followAfterBatchReply", "\u6279\u91CF\u56DE\u590D\u540E\u4E34\u65F6\u63A5\u7BA1", "\u6CBF\u7528\u5524\u9192\u540E\u63A5\u7BA1\u65F6\u957F\uFF0C0 \u5206\u949F\u5173\u95ED") : null,
+        compactToggle("worlds.qqbot.replyWake", "\u5F15\u7528bot\u5524\u9192"),
+        compactToggle("worlds.qqbot.groupPokeWake", "\u6233\u6233bot\u5524\u9192")
+      ].filter((field) => !!field);
+      for (const field of fields) field.classList.add("delivery-col-field");
+      return blockShell("\u5524\u9192\u4E0E\u63A5\u7BA1", ...fields);
+    };
+    const debounceBlock = () => {
+      const fields = [
+        compactNumber("worlds.qqbot.wakeDebounceSeconds", "\u9632\u6296\u7B49\u5F85", "\u79D2"),
+        compactNumber("worlds.qqbot.wakeDebounceMaxMessages", "\u9632\u6296\u5C01\u9876", "\u6761")
+      ].filter((field) => !!field);
+      for (const field of fields) field.classList.add("delivery-col-field");
+      return blockShell("\u6D88\u606F\u9632\u6296", ...fields);
+    };
     const rebuildMode = () => {
-      if (!modeHost) return;
+      const overview = overviewEl;
+      if (!modeHost || !overview) return;
       modeHost.replaceChildren();
       onValuesChanged = () => {
+        overview.textContent = batchOverview();
       };
+      onValuesChanged();
+      overview.hidden = currentMode !== "batch";
+      for (const [value, el] of modeItemEls) el.classList.toggle("is-active", value === currentMode);
       if (currentMode === "batch") {
-        const summary = document.createElement("div");
-        summary.className = "delivery-summary";
-        const refreshSummary = () => {
-          const n = (key) => Number(values[key] ?? 0);
-          const delay = n("worlds.qqbot.batchFullDelayMinutes");
-          const interval = n("worlds.qqbot.inputMinIntervalSec");
-          const timing = delay > 0 ? `\u6EE1\u540E\u7B49 ${delay} \u5206\u949F\u6295\u9012` : "\u6EE1\u6761\u5373\u6295";
-          summary.textContent = `\u6BCF\u7FA4\u6700\u591A ${n("worlds.qqbot.batchMaxMessages")} \u6761\uFF0C${timing}\u3002\u672A\u6EE1\u65F6\uFF0C\u7FA4\u91CC\u5B89\u9759 ${n("worlds.qqbot.batchSilenceMinutes")} \u5206\u949F\u540E\u5408\u5E76\u6295\u9012\u3002` + (interval > 0 ? `\u540C\u7FA4\u4E24\u6B21\u6295\u9012\u81F3\u5C11\u95F4\u9694 ${interval} \u79D2\u3002` : "");
-        };
-        onValuesChanged = refreshSummary;
-        refreshSummary();
-        modeHost.appendChild(summary);
-        const coreTitle = document.createElement("div");
-        coreTitle.className = "delivery-col-title";
-        coreTitle.textContent = "\u6838\u5FC3\u7F13\u51B2";
+        const coreBlock = document.createElement("div");
+        coreBlock.className = "delivery-block";
+        const coreHead = document.createElement("div");
+        coreHead.className = "delivery-block-head";
+        coreHead.textContent = "\u63A8\u9001\u4E0E\u63A5\u7BA1";
         const core = document.createElement("div");
         core.className = "delivery-param-grid";
         for (const field of [
-          compactNumber("worlds.qqbot.batchMaxMessages", "\u672A\u8BFB\u4E0A\u9650", "\u6761", "\u6BCF\u7FA4\u6700\u591A\u4FDD\u7559"),
-          compactNumber("worlds.qqbot.batchFullDelayMinutes", "\u6EE1\u540E\u5EF6\u8FDF", "\u5206\u949F", "0 = \u6EE1\u6761\u5373\u6295"),
-          compactNumber("worlds.qqbot.batchSilenceMinutes", "\u672A\u6EE1\u6C89\u9ED8\u63A8\u9001", "\u5206\u949F", "\u6700\u540E\u4E00\u6761\u540E\u9759\u9ED8\u591A\u4E45")
+          compactNumber("worlds.qqbot.batchMaxMessages", "\u672A\u8BFB\u4E0A\u9650", "\u6761"),
+          compactNumber("worlds.qqbot.batchFullDelayMinutes", "\u6EE1\u540E\u5EF6\u8FDF", "\u5206\u949F"),
+          compactNumber("worlds.qqbot.batchSilenceMinutes", "\u6C89\u9ED8\u7B49\u5F85", "\u5206\u949F"),
+          compactNumber("worlds.qqbot.batchFollowWindowMinutes", "\u63A8\u9001\u63A5\u7BA1", "\u5206\u949F")
         ]) {
-          if (field) core.appendChild(field);
+          if (!field) continue;
+          field.querySelector(".info-badge")?.remove();
+          core.appendChild(field);
         }
-        const wake = document.createElement("div");
-        wake.className = "delivery-two-col";
-        const wakeLeft = document.createElement("div");
-        const wakeRight = document.createElement("div");
-        const wakeLeftTitle = document.createElement("div");
-        wakeLeftTitle.className = "delivery-col-title";
-        wakeLeftTitle.textContent = "\u5524\u9192\u89E6\u53D1";
-        const wakeRightTitle = document.createElement("div");
-        wakeRightTitle.className = "delivery-col-title";
-        wakeRightTitle.textContent = "\u63A5\u7BA1\u4E0E\u9632\u6296";
-        wakeLeft.appendChild(wakeLeftTitle);
-        wakeRight.appendChild(wakeRightTitle);
-        for (const field of [
-          compactToggle("worlds.qqbot.replyWake", "\u5F15\u7528\u81EA\u5DF1\u65F6\u5524\u9192"),
-          compactToggle("worlds.qqbot.groupPokeWake", "\u6233 bot \u89C6\u4E3A\u5524\u9192")
-        ]) {
-          if (field) wakeLeft.appendChild(field);
-        }
-        for (const field of [
-          compactNumber("worlds.qqbot.followWindowMinutes", "\u5524\u9192\u540E\u4E34\u65F6\u63A5\u7BA1", "\u5206\u949F", "0 = \u5173\u95ED\u63A5\u7BA1\uFF0C\u5305\u62EC\u6279\u91CF\u56DE\u590D\u540E\u63A5\u7BA1"),
-          compactToggle("worlds.qqbot.followAfterBatchReply", "\u6279\u91CF\u56DE\u590D\u540E\u4E34\u65F6\u63A5\u7BA1", "\u6210\u529F\u56DE\u590D\u539F\u7FA4\u540E\u6309\u4E0A\u65B9\u65F6\u957F\u8DDF\u8FDB\uFF0C\u7EE7\u7EED\u63A5\u8BDD\u4E0D\u7EED\u671F"),
-          compactNumber("worlds.qqbot.wakeDebounceSeconds", "\u9632\u6296\u7B49\u5F85", "\u79D2", "0 = \u5173\u95ED\u9632\u6296"),
-          compactNumber("worlds.qqbot.wakeDebounceMaxMessages", "\u9632\u6296\u5C01\u9876", "\u6761", "\u540C\u4E00\u4E2A\u4EBA\u6700\u591A\u6512\u51E0\u6761")
-        ]) {
-          if (field) wakeRight.appendChild(field);
-        }
-        wake.append(wakeLeft, wakeRight);
-        modeHost.append(coreTitle, core, wake);
+        coreBlock.append(coreHead, core);
+        const advanced = document.createElement("div");
+        advanced.className = "delivery-two-col";
+        advanced.append(wakeTakeoverColumn(), debounceBlock());
+        modeHost.append(coreBlock, advanced);
       } else if (currentMode === "hybrid") {
-        const wake = document.createElement("div");
-        wake.className = "delivery-two-col";
-        const wakeLeft = document.createElement("div");
-        const wakeRight = document.createElement("div");
-        const wakeLeftTitle = document.createElement("div");
-        wakeLeftTitle.className = "delivery-col-title";
-        wakeLeftTitle.textContent = "\u5524\u9192\u89E6\u53D1";
-        const wakeRightTitle = document.createElement("div");
-        wakeRightTitle.className = "delivery-col-title";
-        wakeRightTitle.textContent = "\u63A5\u7BA1\u4E0E\u9632\u6296";
-        wakeLeft.appendChild(wakeLeftTitle);
-        wakeRight.appendChild(wakeRightTitle);
-        for (const field of [
-          compactToggle("worlds.qqbot.replyWake", "\u5F15\u7528\u81EA\u5DF1\u65F6\u5524\u9192"),
-          compactToggle("worlds.qqbot.groupPokeWake", "\u6233 bot \u89C6\u4E3A\u5524\u9192")
-        ]) {
-          if (field) wakeLeft.appendChild(field);
-        }
-        for (const field of [
-          compactNumber("worlds.qqbot.followWindowMinutes", "\u5524\u9192\u540E\u4E34\u65F6\u63A5\u7BA1", "\u5206\u949F", "0 = \u5173\u95ED\u63A5\u7BA1"),
-          compactNumber("worlds.qqbot.wakeDebounceSeconds", "\u9632\u6296\u7B49\u5F85", "\u79D2", "0 = \u5173\u95ED\u9632\u6296"),
-          compactNumber("worlds.qqbot.wakeDebounceMaxMessages", "\u9632\u6296\u5C01\u9876", "\u6761", "\u540C\u4E00\u4E2A\u4EBA\u6700\u591A\u6512\u51E0\u6761")
-        ]) {
-          if (field) wakeRight.appendChild(field);
-        }
-        wake.append(wakeLeft, wakeRight);
-        modeHost.appendChild(wake);
+        const advanced = document.createElement("div");
+        advanced.className = "delivery-two-col";
+        advanced.append(wakeTakeoverColumn(), debounceBlock());
+        const historyField = compactNumber("worlds.qqbot.historyBackfillLimit", "\u9644\u5E26\u66F4\u65E9\u5386\u53F2", "\u6761");
+        const historyBlock = blockShell("\u5386\u53F2\u4E0A\u4E0B\u6587", ...historyField ? [historyField] : []);
+        modeHost.append(advanced, historyBlock);
       } else if (currentMode === "active") {
+        const direct = compactToggle("worlds.qqbot.alwaysDirectPrivate", "\u79C1\u804A\u59CB\u7EC8\u76F4\u6295");
+        modeHost.append(blockShell("\u79C1\u804A\u5904\u7406", ...direct ? [direct] : []));
         const note = document.createElement("div");
         note.className = "delivery-empty";
-        note.textContent = "\u4E3B\u52A8\u67E5\u6536\u6CA1\u6709\u5176\u4ED6\u4E13\u5C5E\u53C2\u6570\u3002\u666E\u901A\u6D88\u606F\u8FDB\u5165\u672A\u8BFB\u7BB1\uFF0C\u7531 bot \u4E3B\u52A8 peek/read\uFF1B\u79C1\u804A\u59CB\u7EC8\u76F4\u6295\u89C1\u63A5\u6536\u4FA7\uFF0C\u8F93\u5165\u8282\u6D41\u548C\u65AD\u6863\u8865\u6536\u89C1\u5171\u901A\u8BBE\u7F6E\uFF0C\u7FA4\u6210\u5458\u52A0\u5165/\u9000\u51FA\u76F4\u6295\u89C1\u300C\u7FA4\u7BA1\u7406\u300D\u9875\u3002";
+        note.textContent = "\u4E3B\u52A8\u67E5\u6536\u4E0B\u666E\u901A\u6D88\u606F\u8FDB\u5165\u672A\u8BFB\u7BB1\uFF0C\u7531 bot \u4E3B\u52A8 peek/read\uFF1B\u8F93\u5165\u8282\u6D41\u548C\u65AD\u6863\u8865\u6536\u89C1\u5171\u901A\u8BBE\u7F6E\uFF0C\u7FA4\u6210\u5458\u52A0\u5165/\u9000\u51FA\u76F4\u6295\u89C1\u300C\u7FA4\u7BA1\u7406\u300D\u9875\u3002";
         modeHost.appendChild(note);
       } else {
         const note = document.createElement("div");
@@ -886,13 +949,6 @@ var deliveryPanel = {
       host.replaceChildren();
       const grid = ui.h("div", "delivery-grid");
       const left = ui.sheet({ title: "\u6D88\u606F\u6295\u9012\u6A21\u5F0F" });
-      const leftTitle = left.el.querySelector("h3");
-      if (leftTitle) {
-        const restart = document.createElement("span");
-        restart.className = "delivery-restart-hint";
-        restart.textContent = "\u91CD\u542F\u540E\u751F\u6548";
-        leftTitle.appendChild(restart);
-      }
       const modeSelect = ui.select({
         value: currentMode,
         options: DELIVERY_MODES.map((m) => ({ value: m.value, label: m.label })),
@@ -902,7 +958,14 @@ var deliveryPanel = {
           rebuildMode();
         }
       });
-      left.body.appendChild(ui.field("\u6A21\u5F0F", modeSelect));
+      modeSelect.classList.add("delivery-mode-select-full");
+      const modeBlock = document.createElement("div");
+      modeBlock.className = "delivery-block delivery-mode-block";
+      const restartTag = document.createElement("span");
+      restartTag.className = "delivery-restart-hint delivery-mode-restart-tag";
+      restartTag.textContent = "\u91CD\u542F\u540E\u751F\u6548";
+      modeBlock.append(modeSelect, restartTag);
+      left.body.appendChild(modeBlock);
       modeHost = document.createElement("div");
       modeHost.className = "delivery-mode-body";
       left.body.appendChild(modeHost);
@@ -912,6 +975,7 @@ var deliveryPanel = {
       for (const m of DELIVERY_MODES) {
         const item = document.createElement("div");
         item.className = "delivery-mode-item";
+        modeItemEls.set(m.value, item);
         const name = document.createElement("div");
         name.className = "delivery-mode-name";
         name.textContent = `${m.label}\uFF08${m.value}\uFF09`;
@@ -919,6 +983,11 @@ var deliveryPanel = {
         summary.className = "delivery-mode-desc";
         summary.textContent = m.summary;
         item.append(name, summary);
+        if (m.value === "batch") {
+          overviewEl = document.createElement("div");
+          overviewEl.className = "delivery-summary delivery-mode-overview";
+          item.appendChild(overviewEl);
+        }
         modeList.appendChild(item);
       }
       right.body.appendChild(modeList);
@@ -1046,16 +1115,17 @@ var deliveryPanel = {
       timeHead.className = "delivery-subhead";
       timeHead.textContent = "\u65F6\u95F4\u8BBE\u7F6E";
       const tzValue = String(values["worlds.qqbot.timezone"] ?? "Asia/Shanghai");
-      const tzInput = ui.input({ value: tzValue, placeholder: "Asia/Shanghai" });
+      const tzInput = ui.input({ value: displayZone(tzValue), placeholder: "UTC+8 / Shanghai" });
       const commitTimezone = () => {
-        const next = tzInput.value.trim();
+        const next = parseZone(tzInput.value);
         try {
           new Intl.DateTimeFormat("zh", { timeZone: next });
         } catch {
-          status.textContent = "\u65F6\u533A\u65E0\u6548\uFF0C\u8BF7\u8F93\u5165 Asia/Shanghai \u7B49\u65F6\u533A\u540D\u79F0\u6216\u9009\u62E9\u56FA\u5B9A UTC \u504F\u79FB\u3002";
+          status.textContent = "\u65F6\u533A\u65E0\u6548\uFF0C\u8BF7\u8F93\u5165 UTC+8 \u8FD9\u6837\u7684\u504F\u79FB\uFF0C\u6216 Asia/Shanghai \u7B49\u65F6\u533A\u540D\u79F0\u3002";
           status.classList.add("bad");
           return;
         }
+        tzInput.value = displayZone(next);
         if (next !== values["worlds.qqbot.timezone"]) saveConfig("worlds.qqbot.timezone", next);
       };
       tzInput.addEventListener("change", commitTimezone);
@@ -1066,30 +1136,54 @@ var deliveryPanel = {
       const quick = ui.select({
         value: "",
         options: [
-          { value: "", label: "\u9009\u62E9\u56FA\u5B9A UTC \u504F\u79FB" },
-          ...offsets.map((h) => ({ value: fixedOffsetZone(h), label: "UTC" + (h < 0 ? "" : "+") + h }))
+          { value: "", label: "\u9009\u62E9\u65F6\u533A" },
+          ...offsets.map((h) => ({ value: fixedOffsetZone(h), label: fixedZoneLabel(h) }))
         ],
         onChange: (value) => {
           if (value) {
-            tzInput.value = value;
+            tzInput.value = displayZone(value);
             commitTimezone();
             quick.value = "";
           }
         }
       });
       const secondsToggle = compactToggle("worlds.qqbot.timeShowSeconds", "\u5F53\u524D\u65F6\u95F4\u7CBE\u786E\u5230\u79D2");
-      timeBlock.append(timeHead, ui.field("\u65F6\u533A\u540D\u79F0", tzInput), quick);
+      const tzRow = document.createElement("div");
+      tzRow.className = "delivery-tz-row";
+      tzRow.append(ui.field("\u65F6\u533A\uFF08UTC \u504F\u79FB\u6216\u65F6\u533A\u540D\uFF09", tzInput), quick);
+      timeBlock.append(timeHead, tzRow);
       if (secondsToggle) {
         secondsToggle.classList.add("timezone-seconds");
         timeBlock.appendChild(secondsToggle);
       }
       const imageAttachBlock = inlineToggleBlock(
         "worlds.qqbot.deliverImageAttachments",
-        "\u56FE\u7247\u4F5C\u4E3A\u6A21\u578B\u9644\u4EF6",
-        "\u4E3B\u6A21\u578B\u9700\u652F\u6301\u770B\u56FE\uFF1B\u4E0D\u652F\u6301\u65F6\u5173\u6389\u5E76\u6539\u7528\u8F85\u52A9\u89C6\u89C9"
+        "\u4E3B\u6A21\u578B\u8BC6\u56FE",
+        "\u4E0D\u652F\u6301\u65F6\u8BF7\u542F\u7528\u8F85\u52A9\u89C6\u89C9"
       );
-      const autoVideoBlock = toggleBlock("worlds.qqbot.autoVideoLink", "\u7FA4\u89C6\u9891\u94FE\u63A5\u81EA\u52A8\u56DE\u4F20");
-      const dropNoiseBlock = toggleBlock("worlds.qqbot.dropNoiseGroupText", "\u4E22\u5F03\u65E0\u7528\u4FE1\u606F");
+      const autoVideoBlock = (() => {
+        const toggle = compactToggle("worlds.qqbot.autoVideoLink", "\u89C6\u9891\u94FE\u63A5\u8F6C\u89C6\u9891\u6587\u4EF6");
+        const groups = compactText("worlds.qqbot.videoLinkGroups", "\u7FA4\u767D\u540D\u5355", 1, "\u7FA4\u53F7\u7528\u7A7A\u683C\u6216\u9017\u53F7\u5206\u9694\uFF0C\u7559\u7A7A\u5141\u8BB8\u6240\u6709\u76D1\u542C\u7FA4");
+        if (!toggle && !groups) return null;
+        const block = makeBlock(toggle);
+        if (groups) {
+          groups.classList.add("delivery-video-groups");
+          groups.hidden = values["worlds.qqbot.autoVideoLink"] !== true;
+          const input = toggle?.querySelector("input");
+          input?.addEventListener("change", () => {
+            groups.hidden = !input.checked;
+          });
+          block.appendChild(groups);
+        }
+        return block;
+      })();
+      const noisePokeBlock = (() => {
+        const noise = compactToggle("worlds.qqbot.dropNoiseGroupText", "\u4E22\u5F03\u65E0\u7528\u4FE1\u606F");
+        const poke = compactToggle("worlds.qqbot.ambiguousGroupPokeIsSelf", "\u4E0D\u660E\u786E\u7684\u7FA4\u6233\u6309\u81EA\u6233\u5904\u7406");
+        if (!noise && !poke) return null;
+        if (poke) poke.classList.add("delivery-merged-toggle");
+        return makeBlock(noise, poke);
+      })();
       const forwardLimitBlock = inlineNumberBlock("worlds.qqbot.forwardExpandLimit", "\u8F6C\u53D1\u6700\u591A\u770B", "\u6761");
       const fileDirBlock = textBlock(
         "worlds.qqbot.fileDir",
@@ -1099,17 +1193,32 @@ var deliveryPanel = {
       const privateRedirectBlock = toggleBlock("worlds.qqbot.allowPrivateRedirect", "\u79C1\u804A\u5206\u6D41");
       const mergeForwardBlock = toggleBlock("worlds.qqbot.forwardByMessageId", "\u5408\u5E76\u8F6C\u53D1");
       const imageDirBlock = makeBlock(
-        compactText("worlds.qqbot.imageDir", "\u56FE\u7247\u5E93\u76EE\u5F55", 1, "\u4F9B\u53D1\u9001 [\u56FE\u7247:\u6587\u4EF6\u540D] \u4F7F\u7528\uFF1B\u76F8\u5BF9\u90E8\u7F72\u6570\u636E\u76EE\u5F55\u6216\u7EDD\u5BF9\u8DEF\u5F84"),
-        compactSelect(
-          "worlds.qqbot.imageTransport",
-          "\u56FE\u7247\u53D1\u9001\u65B9\u5F0F",
-          { auto: "\u81EA\u52A8", path: "\u672C\u5730\u8DEF\u5F84", base64: "Base64 \u5185\u8054" },
-          "\u8FDC\u7A0B\u534F\u8BAE\u7AEF\u5EFA\u8BAE\u81EA\u52A8\u6216 Base64"
-        )
+        (() => {
+          const row = document.createElement("div");
+          row.className = "delivery-image-row";
+          const dir = compactText(
+            "worlds.qqbot.imageDir",
+            "\u56FE\u7247\u5E93\u76EE\u5F55",
+            1,
+            "\u4F9B\u53D1\u9001 [\u56FE\u7247:\u6587\u4EF6\u540D] \u4F7F\u7528\uFF1B\u76F8\u5BF9\u90E8\u7F72\u6570\u636E\u76EE\u5F55\u6216\u7EDD\u5BF9\u8DEF\u5F84"
+          );
+          const transport = compactSelect(
+            "worlds.qqbot.imageTransport",
+            "\u56FE\u7247\u53D1\u9001\u65B9\u5F0F",
+            { auto: "\u81EA\u52A8", path: "\u672C\u5730\u8DEF\u5F84", base64: "Base64 \u5185\u8054" },
+            "\u8FDC\u7A0B\u534F\u8BAE\u7AEF\u5EFA\u8BAE\u81EA\u52A8\u6216 Base64"
+          );
+          if (dir) row.appendChild(dir);
+          if (transport) row.appendChild(transport);
+          return row;
+        })()
       );
       const identityBlock = document.createElement("div");
       identityBlock.className = "delivery-limit-block";
-      identityBlock.appendChild(blockHead("\u81EA\u79F0"));
+      const identityHead = blockHead("\u81EA\u79F0");
+      const selfDef = propMap.get("worlds.qqbot.selfName");
+      if (selfDef?.description) identityHead.appendChild(infoBadge(selfDef.description));
+      identityBlock.appendChild(identityHead);
       if (propMap.has("worlds.qqbot.selfName")) {
         const selfNameInput = ui.input({
           value: values["worlds.qqbot.selfName"] == null ? "" : String(values["worlds.qqbot.selfName"]),
@@ -1127,13 +1236,9 @@ var deliveryPanel = {
       sendTitle.textContent = "\u53D1\u9001\u4FA7";
       for (const block of [
         receiveTitle,
-        compactText("worlds.qqbot.triggerKeywords", "\u5524\u9192\u5173\u952E\u8BCD", 2, "\u9017\u53F7\u6216\u6362\u884C\u5206\u9694\uFF1B\u7559\u7A7A\u5173\u95ED"),
-        compactNumber("worlds.qqbot.historyBackfillLimit", "\u5524\u9192\u65F6\u9644\u5E26\u66F4\u65E9\u5386\u53F2", "\u6761", "\u5728\u672A\u8BFB\u4E0A\u4E0B\u6587\u4E4B\u5916\u9644\u5E26\uFF1B0 = \u4E0D\u9644\u5E26"),
-        fieldFor("worlds.qqbot.alwaysDirectPrivate"),
         imageAttachBlock,
         autoVideoBlock,
-        dropNoiseBlock,
-        toggleBlock("worlds.qqbot.ambiguousGroupPokeIsSelf", "\u4E0D\u660E\u786E\u7684\u7FA4\u6233\u6309\u81EA\u6233\u5904\u7406"),
+        noisePokeBlock,
         forwardLimitBlock,
         intervalBlock,
         gapBlock,
@@ -1147,10 +1252,10 @@ var deliveryPanel = {
         inlineToggleBlock("worlds.qqbot.sendEndsTurn", "QQ \u53D1\u9001\u540E\u7ED3\u675F\u672C\u8F6E", "\u5173\u95ED\u540E\u53EF\u5148\u53D1\u8FDB\u5EA6\u518D\u7EE7\u7EED\u4EFB\u52A1\u3002\u91CD\u542F\u540E\u751F\u6548\u3002"),
         privateRedirectBlock,
         mergeForwardBlock,
-        imageDirBlock,
         antiBlock,
         groupBlock,
         replyBlock,
+        imageDirBlock,
         identityBlock
       ]) {
         if (block) rightLimits.appendChild(block);

@@ -78,7 +78,7 @@ export interface QQWorldConfig {
   batchMaxMessages: number;
   /** @deprecated batch 已改为“满后延迟 + 未满沉默”，此键不再参与投递；保留仅为兼容旧配置。 */
   batchWindowMinutes: number;
-  /** batch 满后的固定延迟（分钟），0 表示只受群聊输入最小间隔约束。 */
+  /** batch 满后的固定延迟（分钟）：达到未读上限后固定等这么多分钟推送；0=满上限立即推送。0–720，默认 0。 */
   batchFullDelayMinutes: number;
   /** 批量消息送达模型后，向原群成功接话时开启固定接管窗口。 */
   followAfterBatchReply: boolean;
@@ -86,6 +86,8 @@ export interface QQWorldConfig {
   batchSilenceMinutes: number;
   /** 临时接管时长（分钟）：被 @/唤醒词（及开启的引用唤醒）叫醒后，整个群进入固定窗口；普通消息不续期。0=关闭，1–720，默认 0。 */
   followWindowMinutes: number;
+  /** 批量推送后的临时接管（分钟）：每次 batch 推送成功后给该群开一段实时窗口；与唤醒接管取较晚的截止时间。0=关闭，0–720，默认 0。 */
+  batchFollowWindowMinutes: number;
   /**
    * @deprecated 当前 hybrid 普通消息不再带 delivery=batch，batch 唤醒又走全量未读分支，
    * 该字段已取不到可用的唤醒前情；实际历史补全由 historyBackfillLimit 负责。
@@ -164,6 +166,8 @@ export interface QQWorldConfig {
    */
   dropNoiseGroupText: boolean;
   autoVideoLink: boolean;
+  /** 视频链接转视频文件的群白名单；空=所有监听群。 */
+  videoLinkGroups: string | number[];
   /** 表情池附图时先单独发一条图片消息、再发文字（不开则把图片塞进标记所在那条气泡）。 */
   stickerPoolSeparate: boolean;
   /** 表情池图片最长边（px）：超过就先等比压到该尺寸内再发，0=不压缩。 */
@@ -414,6 +418,7 @@ export const QQ_DEFAULTS: QQWorldConfig = {
   followAfterBatchReply: true,
   batchSilenceMinutes: 30,
   followWindowMinutes: 0,
+  batchFollowWindowMinutes: 0,
   wakeContextMessages: 20,
   wakeLogFile: '',
   idleWakeMinutes: 30,
@@ -441,6 +446,7 @@ export const QQ_DEFAULTS: QQWorldConfig = {
   splitForwardChars: 0,
   dropNoiseGroupText: false,
   autoVideoLink: false,
+  videoLinkGroups: [],
   stickerPoolSeparate: true,
   stickerPoolMaxSide: 250,
   stickerPoolShrinkOnStart: false,
@@ -630,7 +636,7 @@ export const QQ_CONFIG_GROUP: ConfigGroup = {
         title: '时区',
         'x-options': 'qq-timezone',
         'x-hot': true,
-        description: '注入到提示词「现在时间」与事件时间戳的时区（按 UTC 偏移标注，默认中国 UTC+8）。改完即时生效，无需重启。',
+        description: '注入到提示词「现在时间」与事件时间戳的时区。填 UTC+8 这样的固定偏移，或 Asia/Shanghai 这样的时区名；默认中国 UTC+8。改完即时生效，无需重启。',
       },
       'worlds.qqbot.wsUrl': { type: 'string', title: '正向 WS 地址', 'x-hot': false, description: '仅当连接模式为 forward（正向）时使用：桌宠主动去连协议端，填协议端「设置正向服务器」里给的地址（默认 ws://127.0.0.1:3001）。' },
       'worlds.qqbot.wsHost': { type: 'string', title: '反向监听地址', 'x-hot': false, description: '默认 127.0.0.1，只允许本机接入。改成 0.0.0.0 会让同网段任何机器都能连上并伪造事件——若确需对外监听，必须同时设置下面的 OneBot Token，否则桌宠会拒绝启动。' },
@@ -667,6 +673,10 @@ export const QQ_CONFIG_GROUP: ConfigGroup = {
         type: 'integer', title: '唤醒后临时接管·固定分钟', minimum: 0, maximum: 720, 'x-hot': true,
         description: '默认 0 分钟，关闭临时接管。设为正数后，唤醒投递成功时开始跟进整个群，各群友的消息遵守防抖和群聊输入最小间隔。批量回复后的接管也用这个时长。普通消息和接话不会续期，新的明确唤醒可以重新计时。重启后窗口清零。',
       },
+      'worlds.qqbot.batchFollowWindowMinutes': {
+        type: 'integer', title: '批量推送后接管（分钟）', minimum: 0, maximum: 720, 'x-hot': true,
+        description: '默认 0，关闭推送后接管。设为正数后，批量推送成功就跟进该群，即使模型没有回复。仍遵守防抖和群聊最小间隔。与唤醒、回复后的接管取较晚的结束时间。',
+      },
       'worlds.qqbot.wakeContextMessages': {
         type: 'integer', title: '混合模式唤醒附带上下文条数（已废弃）', minimum: 0, maximum: 200, 'x-hot': true, 'x-hidden': true,
         description: '已废弃：当前 hybrid 普通消息不再带 delivery=batch，batch 唤醒又直接推完全部未读，本项已取不到可用的唤醒前情；实际历史补全由 historyBackfillLimit（唤醒时附带更早历史）负责。字段保留仅为兼容旧配置，后续版本删除，不要再使用。默认 20。',
@@ -677,7 +687,7 @@ export const QQ_CONFIG_GROUP: ConfigGroup = {
       },
       'worlds.qqbot.wakeDebounceSeconds': {
         type: 'integer', title: '防抖·每人等几秒', minimum: 0, maximum: 30, 'x-hot': true,
-        description: '投递前先等这么多秒，看这个人还说不说第二、三句：说了就并进同一批，不说就把这几句合并成一条事件投出。防抖按发送者各自计时（A 的缓冲和 B 的缓冲互不影响，各投各的），目的是把一个人一口气说的话整合好再投，不会把两个人的话混成一条。0=关闭防抖（来一条投一条，完全实时）。默认 0（关闭）。改完即时生效。',
+        description: '投递前先等这么多秒，看这个人还说不说第二、三句：说了就并进同一批，不说就把这几句合并成一条事件投出。防抖按发送者各自计时（A 的缓冲和 B 的缓冲互不影响，各投各的），目的是把一个人一口气说的话整合好再投，不会把两个人的话混成一条。唤醒消息和临时接管窗口内的普通消息都走这套防抖。0=关闭防抖（来一条投一条，完全实时）。默认 0（关闭）。改完即时生效。',
       },
       'worlds.qqbot.wakeDebounceMaxMessages': {
         type: 'integer', title: '防抖·封顶几条', minimum: 1, maximum: 50, 'x-hot': true,
@@ -687,14 +697,14 @@ export const QQ_CONFIG_GROUP: ConfigGroup = {
         type: 'boolean', title: '断档补收', 'x-hot': true,
         description: '连接断开、协议端掉线或 QQ 漏推期间缺失的消息，重连时用 OneBot 历史接口（get_group_msg_history / get_friend_msg_history）补回来；运行中群消息序号跳档也会立即补。补回消息遵循当前接收模式；群聊超过「补档时限」的只进未读箱。需要协议端支持历史接口（SnowLuma 会从 QQ 服务器回源）。',
       },
-      'worlds.qqbot.triggerKeywords': { type: 'string', title: '混合模式唤醒关键词', 'x-hot': true, description: '用逗号或换行分隔，大小写不敏感，只匹配消息正文。留空关闭关键词唤醒。' },
+      'worlds.qqbot.triggerKeywords': { type: 'string', title: '唤醒关键词（混合/批量）', 'x-hot': true, description: '用逗号或换行分隔，大小写不敏感，只匹配消息正文。混合与批量模式下命中即唤醒；主动/被动模式不生效（主动查收一律进未读箱）。留空关闭关键词唤醒。' },
       'worlds.qqbot.replyWake': { type: 'boolean', title: '引用自己时唤醒', 'x-hot': true, description: '混合模式下引用本扩展已记录的自发消息时实时投递。' },
-      'worlds.qqbot.alwaysDirectPrivate': { type: 'boolean', title: '私聊始终直投', 'x-hot': true, description: '开启后，监听名单内的私聊消息、私聊通知及实时窗口内补收的私聊直接投递。默认按接收模式分流；过旧的补收仍只进未读箱。' },
+      'worlds.qqbot.alwaysDirectPrivate': { type: 'boolean', title: '私聊始终直投（主动查收专属）', 'x-hot': true, description: '主动查收模式下，监听名单内的私聊消息、私聊通知及实时补收的私聊直接投递，不进未读箱。混合/批量本来就直投私聊、被动模式本来就全直投，所以这项只在主动查收下产生差异。过旧的群补收仍只进未读箱。' },
       'worlds.qqbot.ambiguousGroupPokeIsSelf': { type: 'boolean', title: '不明确的群戳按自戳处理', 'x-hot': true, description: '群戳缺少 sender_id 且目标与发起人相同时，默认沿用戳 bot 的处理。开启后按群友戳自己显示和投递。' },
       'worlds.qqbot.sendEndsTurn': { type: 'boolean', title: 'QQ 发送后结束本轮', 'x-hot': false, description: '默认开启。关闭后，bot 可用 qq_send 发进度消息，再继续当前任务。保存并重启后生效。' },
-      'worlds.qqbot.groupPokeWake': { type: 'boolean', title: '群聊戳 bot 视为唤醒', 'x-hot': true, description: '开启后，群里戳 bot 自己按 @ 唤醒逻辑处理：按发送者防抖、一次推完当前 batch 积压与 notice、取消满计时，并按 followWindowMinutes 进入固定接管。默认关闭。' },
+      'worlds.qqbot.groupPokeWake': { type: 'boolean', title: '群聊戳戳 bot 视为唤醒', 'x-hot': true, description: '开启后，群里戳 bot 自己按 @ 唤醒逻辑处理：按发送者防抖、一次推完当前 batch 积压与 notice、取消满计时，并按 followWindowMinutes 进入固定接管。默认关闭。' },
       'worlds.qqbot.directMemberEvents': { type: 'boolean', title: '群成员加入/退出直投', 'x-hot': true, description: '开启后，群成员加入/退出直接投递为 qq.member 事件；关闭时仍进入未读箱（active 模式同样适用本开关）。默认关闭。' },
-      'worlds.qqbot.historyBackfillLimit': { type: 'integer', title: '群聊唤醒附带新近消息', minimum: 0, maximum: 50, 'x-hot': true, description: '每次唤醒附带上次投递以来最多多少条群聊正文，0默认关闭，建议20；超出部分明确提示省略条数。' },
+      'worlds.qqbot.historyBackfillLimit': { type: 'integer', title: '唤醒时附带历史（混合专属）', minimum: 0, maximum: 50, 'x-hot': true, description: '混合模式专属：唤醒（或接管跟进）投递时，在正文前附带此前尚未投递的群聊正文，最多这么多条；0=关闭，建议 20。批量模式的定时推送永远不带，主动/被动模式也不带。inputMinIntervalSec>0 时按输入节流窗口取条数。' },
       'worlds.qqbot.inputMinIntervalSec': { type: 'integer', title: '群聊输入最小间隔(秒)', minimum: 0, maximum: 3600, 'x-hot': true, description: '同一群两次消息投递的最小间隔，默认 15 秒，0 关闭。首批无需等待，各群独立计时，私聊不受影响。' },
       'worlds.qqbot.inputMaxMessagesPerWindow': { type: 'integer', title: '输入窗口最多附带条数', minimum: 1, maximum: 50, 'x-hot': true, description: '开启输入节流时，单次投递最多含多少条消息（含最后一条触发消息）；更早内容保留在未读箱。' },
       'worlds.qqbot.gapRecovery.groupStaleMinutes': {
@@ -705,7 +715,7 @@ export const QQ_CONFIG_GROUP: ConfigGroup = {
         type: 'integer', title: '单会话最多补收', minimum: 1, maximum: 200, 'x-hot': true,
         description: '单个会话一次最多补多少条，防止长时间离线后一次灌爆上下文。默认 120 条。',
       },
-      'worlds.qqbot.deliverImageAttachments': { type: 'boolean', title: '图片作为模型附件', 'x-hot': true, description: '开启时把收到的图片直接作为附件喂给主模型（主模型需支持看图）。这是默认的看图路径；「辅助视觉」是另一条用独立 VLM 描述图片的路，两条同时开会重复花钱，主模型能看图时就留着这个、关掉辅助视觉。' },
+      'worlds.qqbot.deliverImageAttachments': { type: 'boolean', title: '主模型识图', 'x-hot': true, description: '开启时把收到的图片直接作为附件喂给主模型（主模型需支持看图）。这是默认的看图路径；「辅助视觉」是另一条用独立 VLM 描述图片的路，两条同时开会重复花钱，主模型能看图时就留着这个、关掉辅助视觉。' },
       'worlds.qqbot.forwardExpandLimit': { type: 'integer', title: '合并转发最多展开条数', minimum: 1, maximum: 200, 'x-hot': true, description: '默认 20；超过上限时正文和元数据会明确提示未展开条数。' },
       'worlds.qqbot.emojiDir': { type: 'string', title: '表情包目录', 'x-hot': false, description: '本地表情包图片目录（相对部署数据目录或绝对路径），供发送 [表情包:文件名] 标记。' },
       'worlds.qqbot.imageDir': { type: 'string', title: '图片库目录', 'x-hot': false, description: '本地图片库目录（相对部署数据目录或绝对路径），与表情包目录分开，供发送 [图片:文件名] 标记。' },
@@ -722,7 +732,8 @@ export const QQ_CONFIG_GROUP: ConfigGroup = {
       'worlds.qqbot.splitMinSentenceChars': { type: 'integer', title: '短句合并·字数内不单独成条', minimum: 0, maximum: 100, 'x-hot': true, description: '一句的「字数」（不计空白和标点）低于该值时，不单独发一条，直接并到相邻那条消息里，避免「太棒了！」「确实。」这种碎气泡。0=关闭。默认 0（关闭）。' },
       'worlds.qqbot.splitNoSplitChars': { type: 'integer', title: '超长整段·字数达到就不拆', minimum: 0, maximum: 5000, 'x-hot': true, description: '整段回复字数达到该值时放弃按句拆分，整段作为一条消息发出（仍是普通气泡，仍遵守单条字节上限）。0=关闭。默认 0（关闭）。应与下面的「转合并转发」同序：本项小于它。' },
       'worlds.qqbot.splitForwardChars': { type: 'integer', title: '转合并转发·字数达到就发卡片', minimum: 0, maximum: 20000, 'x-hot': true, description: '整段回复字数达到该值时，改用「合并转发」一张卡片发送（每 sentencesPerMessage 句一个节点）。协议端不支持 send_forward_msg 时自动回退成普通分段发送，不会丢内容。0=关闭。默认 0（关闭）。' },
-      'worlds.qqbot.autoVideoLink': { type: 'boolean', title: '群视频链接自动回传', 'x-hot': true, description: '仅在有权下载并分享视频的监听群启用。无需 @，主动查收模式不发送。依赖 Python 和 yt-dlp，可选 FFmpeg；单个上限 60 MiB，默认关闭。' },
+      'worlds.qqbot.autoVideoLink': { type: 'boolean', title: '视频链接转视频文件', 'x-hot': true, description: '仅在有权下载并分享视频的监听群启用。无需 @，主动查收模式不发送。依赖 Python 和 yt-dlp，可选 FFmpeg；单个上限 60 MiB，默认关闭。' },
+      'worlds.qqbot.videoLinkGroups': { type: 'string', title: '视频链接白名单群', 'x-hot': true, description: '只有这些群里的视频链接会被转成视频文件，用空格或逗号分隔；留空=所有监听群。' },
       'worlds.qqbot.dropNoiseGroupText': { type: 'boolean', title: '丢弃无内容群消息', 'x-hot': true, description: '开启后，群里「纯表情」「纯标点」「1~6 位纯数字」（666 / 1 / 2333）这类打卡消息既不回复、也不进上下文，省 token 也免刷屏。只作用于群聊；@ 自己、引用回复、带图片 / 语音 / 文件 / 视频 / 转发的消息一律放行。默认关闭。' },
       'worlds.qqbot.stickerPoolSeparate': { type: 'boolean', title: '表情单独发一条（先图后文）', 'x-hot': true, description: '开启后表情池命中的图不再塞进正文气泡，而是先单独发一条图片消息、再发文字（拆成多条时也是整张图在前）。关闭则图片和标记所在那句话放同一条消息里。默认开启。' },
       'worlds.qqbot.stickerPoolMaxSide': { type: 'integer', title: '表情图片最长边(px)', minimum: 0, maximum: 4096, 'x-hot': true, description: '表情池的图超过这个尺寸时，发送前用 ffmpeg 等比压到框内（例如 250 → 最长边 250px），压缩结果缓存在部署数据目录下的 data/sticker-shrink 里复用。0=不压缩，按原图发送。默认 250。' },
@@ -733,7 +744,7 @@ export const QQ_CONFIG_GROUP: ConfigGroup = {
       'worlds.qqbot.sendIntervalCharsMax': { type: 'integer', title: '间隔终点·字数', minimum: 1, maximum: 20000, 'x-hot': true, description: '字数达到该值时，等待「最长间隔」；超过也不再增加。默认 200。' },
       'worlds.qqbot.sendIntervalMsMin': { type: 'integer', title: '最短间隔(ms)', minimum: 0, maximum: 60000, 'x-hot': true, description: '字数 ≤ 起点时的等待毫秒。默认 3000。' },
       'worlds.qqbot.sendIntervalMsMax': { type: 'integer', title: '最长间隔(ms)', minimum: 0, maximum: 60000, 'x-hot': true, description: '字数 ≥ 终点时的等待毫秒。默认 10000。' },
-      'worlds.qqbot.vision.enabled': { type: 'boolean', title: '开启辅助视觉', 'x-hot': false, description: '用另一个 VLM 描述图片。主模型本身能看图时不必开（图片已作为附件直达主模型，见「图片作为模型附件」）；仅当主模型不支持图片、或想用专门的视觉模型时才开。' },
+      'worlds.qqbot.vision.enabled': { type: 'boolean', title: '开启辅助视觉', 'x-hot': false, description: '用另一个 VLM 描述图片。主模型本身能看图时不必开（图片已作为附件直达主模型，见「主模型识图」）；仅当主模型不支持图片、或想用专门的视觉模型时才开。' },
             'worlds.qqbot.vision.endpoint': { type: 'string', title: '辅助视觉·模型地址', 'x-hot': false, description: 'VLM 的 OpenAI 兼容地址（如 https://api.deepseek.com/v1）。开启辅助视觉后必填。' },
       'worlds.qqbot.vision.apiKeySecret': { type: 'string', title: '辅助视觉·密钥名', 'x-hot': false, description: '密钥在密钥库（部署 .env）里的名字，如 DEEPSEEK_API_KEY；值由框架 secret() 读取，不写在本插件里。开启辅助视觉后必填。' },
 'worlds.qqbot.vision.model': { type: 'string', title: 'VLM 模型', 'x-hot': false, description: '描述图片用的视觉模型名。开启辅助视觉后必填。' },
@@ -828,6 +839,7 @@ export const QQ_PATCH_KEYS: string[] = [
   'followAfterBatchReply',
   'batchSilenceMinutes',
   'followWindowMinutes',
+  'batchFollowWindowMinutes',
   'wakeContextMessages',
   'wakeDebounceSeconds',
   'wakeDebounceMaxMessages',
@@ -841,6 +853,7 @@ export const QQ_PATCH_KEYS: string[] = [
   'splitForwardChars',
   'dropNoiseGroupText',
   'autoVideoLink',
+  'videoLinkGroups',
   'sendIntervalMs',
   'sendIntervalByChars',
   'sendIntervalCharsMin',
@@ -1006,6 +1019,7 @@ export function normalizeConfig(raw: QQConfigSection): QQWorldConfig {
   if (typeof c.followAfterBatchReply !== 'boolean') c.followAfterBatchReply = QQ_DEFAULTS.followAfterBatchReply;
   if (!Number.isInteger(c.batchSilenceMinutes) || c.batchSilenceMinutes < 1 || c.batchSilenceMinutes > 1440) c.batchSilenceMinutes = QQ_DEFAULTS.batchSilenceMinutes;
   if (!Number.isInteger(c.followWindowMinutes) || c.followWindowMinutes < 0 || c.followWindowMinutes > 720) c.followWindowMinutes = QQ_DEFAULTS.followWindowMinutes;
+  if (!Number.isInteger(c.batchFollowWindowMinutes) || c.batchFollowWindowMinutes < 0 || c.batchFollowWindowMinutes > 720) c.batchFollowWindowMinutes = QQ_DEFAULTS.batchFollowWindowMinutes;
   if (!Number.isInteger(c.wakeContextMessages) || c.wakeContextMessages < 0 || c.wakeContextMessages > 200) c.wakeContextMessages = QQ_DEFAULTS.wakeContextMessages;
   c.wakeLogFile = typeof c.wakeLogFile === 'string' ? c.wakeLogFile.slice(0, 300) : QQ_DEFAULTS.wakeLogFile;
   if (!Number.isInteger(c.idleWakeMinutes) || c.idleWakeMinutes < 0 || c.idleWakeMinutes > 1440) c.idleWakeMinutes = QQ_DEFAULTS.idleWakeMinutes;
@@ -1020,6 +1034,8 @@ export function normalizeConfig(raw: QQConfigSection): QQWorldConfig {
   if (typeof c.splitReplyBySentence !== 'boolean') c.splitReplyBySentence = true;
   if (typeof c.dropNoiseGroupText !== 'boolean') c.dropNoiseGroupText = QQ_DEFAULTS.dropNoiseGroupText;
   c.autoVideoLink = c.autoVideoLink === true;
+  // 保留无效的非空输入，避免把填错的白名单当作允许全部群。
+  if (typeof c.videoLinkGroups !== 'string' && !Array.isArray(c.videoLinkGroups)) c.videoLinkGroups = [];
   if (typeof c.sentencesPerMessage !== 'number') c.sentencesPerMessage = 1;
   if (c.atPosition !== 'head' && c.atPosition !== 'tail') c.atPosition = 'head';
   if (!Number.isInteger(c.splitMinSentenceChars) || c.splitMinSentenceChars < 0 || c.splitMinSentenceChars > 100) c.splitMinSentenceChars = QQ_DEFAULTS.splitMinSentenceChars;

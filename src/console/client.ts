@@ -684,6 +684,59 @@ function fixedOffsetZone(hours: number): string {
   return hours > 0 ? `Etc/GMT-${hours}` : `Etc/GMT+${Math.abs(hours)}`;
 }
 
+/** 每个整点偏移的标志城市，用于「UTC+8 / Shanghai」这种显示。 */
+const ZONE_CITIES: Record<number, string> = {
+  [-12]: '', [-11]: 'Pago Pago', [-10]: 'Honolulu', [-9]: 'Anchorage',
+  [-8]: 'Los Angeles', [-7]: 'Denver', [-6]: 'Chicago', [-5]: 'New York',
+  [-4]: 'Halifax', [-3]: 'São Paulo', [-2]: '', [-1]: 'Azores',
+  0: 'London', 1: 'Paris', 2: 'Athens', 3: 'Moscow', 4: 'Dubai',
+  5: 'Karachi', 6: 'Dhaka', 7: 'Bangkok', 8: 'Shanghai', 9: 'Tokyo',
+  10: 'Sydney', 11: 'Noumea', 12: 'Auckland', 13: 'Tongatapu', 14: 'Kiritimati',
+};
+
+/** UTC+8 / Shanghai；没有标志城市时退回纯偏移。 */
+function fixedZoneLabel(hours: number): string {
+  const base = hours === 0 ? 'UTC' : `UTC${hours > 0 ? '+' : '-'}${Math.abs(hours)}`;
+  const city = ZONE_CITIES[hours] ?? '';
+  return city ? `${base} / ${city}` : base;
+}
+
+/** 保留半小时和 45 分钟偏移，城市名称仍使用用户选择的时区。 */
+function zoneOffset(zone: string): string | null {
+  try {
+    const name = new Intl.DateTimeFormat('en-US', { timeZone: zone, timeZoneName: 'longOffset' })
+      .formatToParts(new Date()).find(part => part.type === 'timeZoneName')?.value ?? '';
+    if (name === 'GMT' || name === 'UTC') return '+0';
+    const m = /^GMT([+-])(\d{1,2})(?::(\d{2}))?$/.exec(name);
+    return m ? m[1] + Number(m[2]) + (m[3] && m[3] !== '00' ? ':' + m[3] : '') : null;
+  } catch { return null; }
+}
+
+/** 把 IANA 名还原成「UTC±N / 城市」，面板上只显示人看得懂的写法。 */
+function displayZone(value: string): string {
+  const text = value.trim();
+  const etc = /^Etc\/GMT([+-])(\d{1,2})$/.exec(text);
+  if (etc) return fixedZoneLabel(etc[1] === '-' ? Number(etc[2]) : -Number(etc[2]));
+  if (text === 'UTC' || text === 'Etc/UTC') return fixedZoneLabel(0);
+  if (!text.includes('/')) return text;
+  const offset = zoneOffset(text);
+  if (offset == null) return text;
+  const city = text.split('/').pop()!.replace(/_/g, ' ');
+  return `UTC${offset} / ${city}`;
+}
+
+/** 输入框接受 UTC / UTC+8 / UTC+8 / Shanghai，落到配置里仍存 IANA 名（Intl 只认 IANA 名）。 */
+function parseZone(value: string): string {
+  const text = value.trim();
+  // 「UTC+8 / Shanghai」只取斜杠前的偏移；Asia/Shanghai 这类真时区名不动。
+  const stripped = text.replace(/\s*\/\s*[^/]*$/, '');
+  const candidate = /^(?:UTC|GMT)/i.test(stripped) ? stripped : text;
+  const m = /^UTC\s*([+-])\s*(\d{1,2})$/i.exec(candidate) ?? /^GMT\s*([+-])\s*(\d{1,2})$/i.exec(candidate);
+  if (!m) return candidate === 'UTC' ? 'UTC' : text;
+  const hours = (m[1] === '+' ? 1 : -1) * Number(m[2]);
+  return Math.abs(hours) <= 14 ? fixedOffsetZone(hours) : text;
+}
+
 const deliveryPanel: WebUiPanel = {
   mount(ctx: WebUiPanelContext) {
     const ui = ctx.ui;
@@ -698,6 +751,8 @@ const deliveryPanel: WebUiPanel = {
     let values: Record<string, unknown> = {};
     let propMap = new Map<string, FieldDef>();
     let modeHost: HTMLElement | null = null;
+    let overviewEl: HTMLElement | null = null;
+    const modeItemEls = new Map<string, HTMLElement>();
     let currentMode = 'hybrid';
     let onValuesChanged = () => { /* 批量摘要等派生显示在重建后接管 */ };
 
@@ -892,100 +947,105 @@ const deliveryPanel: WebUiPanel = {
       return field ? makeBlock(field) : null;
     };
 
-    const rebuildMode = () => {
-      if (!modeHost) return;
-      modeHost.replaceChildren();
-      onValuesChanged = () => { /* 当前模式没有派生显示 */ };
-      if (currentMode === 'batch') {
-        const summary = document.createElement('div');
-        summary.className = 'delivery-summary';
-        const refreshSummary = () => {
-          const n = (key: string) => Number(values[key] ?? 0);
-          const delay = n('worlds.qqbot.batchFullDelayMinutes');
-          const interval = n('worlds.qqbot.inputMinIntervalSec');
-          const timing = delay > 0 ? `满后等 ${delay} 分钟投递` : '满条即投';
-          summary.textContent = `每群最多 ${n('worlds.qqbot.batchMaxMessages')} 条，${timing}。未满时，群里安静 `
-            + `${n('worlds.qqbot.batchSilenceMinutes')} 分钟后合并投递。`
-            + (interval > 0 ? `同群两次投递至少间隔 ${interval} 秒。` : '');
-        };
-        onValuesChanged = refreshSummary;
-        refreshSummary();
-        modeHost.appendChild(summary);
+    const batchOverview = (): string => {
+      const n = (key: string) => Number(values['worlds.qqbot.' + key] ?? 0);
+      const interval = n('inputMinIntervalSec');
+      const delay = n('batchFullDelayMinutes');
+      const push = n('batchFollowWindowMinutes');
+      const reply = values['worlds.qqbot.followAfterBatchReply'] && n('followWindowMinutes');
+      return [
+        `每群保留最新 ${n('batchMaxMessages')} 条，${delay ? '满后等 ' + delay + ' 分钟' : '满条即投'}，${interval ? '同群最小间隔 ' + interval + ' 秒' : '不限间隔'}。`,
+        `未满时，安静 ${n('batchSilenceMinutes')} 分钟后投递。`,
+        push ? `推送成功后接管 ${push} 分钟。` : '推送后不自动接管。',
+        reply ? `成功回复原群后接管 ${reply} 分钟。` : '回复后不另开接管窗口。',
+      ].join('\n');
+    };
 
-        const coreTitle = document.createElement('div');
-        coreTitle.className = 'delivery-col-title';
-        coreTitle.textContent = '核心缓冲';
+    /** 块外壳：标题永远独占一行。 */
+    const blockShell = (titleText: string, ...children: HTMLElement[]): HTMLElement => {
+      const block = document.createElement('div');
+      block.className = 'delivery-block';
+      const head = document.createElement('div');
+      head.className = 'delivery-block-head';
+      head.textContent = titleText;
+      block.append(head, ...children);
+      return block;
+    };
+
+    /** 左栏「唤醒与接管」：关键词、接管时长、两个唤醒开关（开关不带外框）。批量推送后的接管在核心缓冲里。 */
+    const wakeTakeoverColumn = (): HTMLElement => {
+      const fields = [
+        compactText('worlds.qqbot.triggerKeywords', '唤醒关键词', 2, '逗号或换行分隔；留空关闭'),
+        compactNumber('worlds.qqbot.followWindowMinutes', '唤醒后接管', '分钟'),
+        currentMode === 'batch' ? compactToggle('worlds.qqbot.followAfterBatchReply', '批量回复后临时接管', '沿用唤醒后接管时长，0 分钟关闭') : null,
+        compactToggle('worlds.qqbot.replyWake', '引用bot唤醒'),
+        compactToggle('worlds.qqbot.groupPokeWake', '戳戳bot唤醒'),
+      ].filter((field): field is HTMLElement => !!field);
+      for (const field of fields) field.classList.add('delivery-col-field');
+      return blockShell('唤醒与接管', ...fields);
+    };
+
+    /** 右栏「消息防抖」：两个数字上下排。 */
+    const debounceBlock = (): HTMLElement => {
+      const fields = [
+        compactNumber('worlds.qqbot.wakeDebounceSeconds', '防抖等待', '秒'),
+        compactNumber('worlds.qqbot.wakeDebounceMaxMessages', '防抖封顶', '条'),
+      ].filter((field): field is HTMLElement => !!field);
+      for (const field of fields) field.classList.add('delivery-col-field');
+      return blockShell('消息防抖', ...fields);
+    };
+
+    const rebuildMode = () => {
+      const overview = overviewEl;
+      if (!modeHost || !overview) return;
+      modeHost.replaceChildren();
+      onValuesChanged = () => { overview.textContent = batchOverview(); };
+      onValuesChanged();
+      // 概览只在批量模式显示；右侧模式列表同步高亮当前模式。
+      overview.hidden = currentMode !== 'batch';
+      for (const [value, el] of modeItemEls) el.classList.toggle('is-active', value === currentMode);
+      if (currentMode === 'batch') {
+        const coreBlock = document.createElement('div');
+        coreBlock.className = 'delivery-block';
+        const coreHead = document.createElement('div');
+        coreHead.className = 'delivery-block-head';
+        coreHead.textContent = '推送与接管';
         const core = document.createElement('div');
         core.className = 'delivery-param-grid';
         for (const field of [
-          compactNumber('worlds.qqbot.batchMaxMessages', '未读上限', '条', '每群最多保留'),
-          compactNumber('worlds.qqbot.batchFullDelayMinutes', '满后延迟', '分钟', '0 = 满条即投'),
-          compactNumber('worlds.qqbot.batchSilenceMinutes', '未满沉默推送', '分钟', '最后一条后静默多久'),
+          compactNumber('worlds.qqbot.batchMaxMessages', '未读上限', '条'),
+          compactNumber('worlds.qqbot.batchFullDelayMinutes', '满后延迟', '分钟'),
+          compactNumber('worlds.qqbot.batchSilenceMinutes', '沉默等待', '分钟'),
+          compactNumber('worlds.qqbot.batchFollowWindowMinutes', '推送接管', '分钟'),
         ]) {
-          if (field) core.appendChild(field);
+          if (!field) continue;
+          // 四项就是概览里那四行，说明重复，去掉圆圈问号。
+          field.querySelector('.info-badge')?.remove();
+          core.appendChild(field);
         }
+        coreBlock.append(coreHead, core);
 
-        const wake = document.createElement('div');
-        wake.className = 'delivery-two-col';
-        const wakeLeft = document.createElement('div');
-        const wakeRight = document.createElement('div');
-        const wakeLeftTitle = document.createElement('div');
-        wakeLeftTitle.className = 'delivery-col-title';
-        wakeLeftTitle.textContent = '唤醒触发';
-        const wakeRightTitle = document.createElement('div');
-        wakeRightTitle.className = 'delivery-col-title';
-        wakeRightTitle.textContent = '接管与防抖';
-        wakeLeft.appendChild(wakeLeftTitle);
-        wakeRight.appendChild(wakeRightTitle);
-        for (const field of [
-          compactToggle('worlds.qqbot.replyWake', '引用自己时唤醒'),
-          compactToggle('worlds.qqbot.groupPokeWake', '戳 bot 视为唤醒'),
-        ]) {
-          if (field) wakeLeft.appendChild(field);
-        }
-        for (const field of [
-          compactNumber('worlds.qqbot.followWindowMinutes', '唤醒后临时接管', '分钟', '0 = 关闭接管，包括批量回复后接管'),
-          compactToggle('worlds.qqbot.followAfterBatchReply', '批量回复后临时接管', '成功回复原群后按上方时长跟进，继续接话不续期'),
-          compactNumber('worlds.qqbot.wakeDebounceSeconds', '防抖等待', '秒', '0 = 关闭防抖'),
-          compactNumber('worlds.qqbot.wakeDebounceMaxMessages', '防抖封顶', '条', '同一个人最多攒几条'),
-        ]) {
-          if (field) wakeRight.appendChild(field);
-        }
-        wake.append(wakeLeft, wakeRight);
-
-        modeHost.append(coreTitle, core, wake);
+        // 核心缓冲下方两栏：左=接管时长与唤醒开关，右=消息防抖。
+        const advanced = document.createElement('div');
+        advanced.className = 'delivery-two-col';
+        advanced.append(wakeTakeoverColumn(), debounceBlock());
+        modeHost.append(coreBlock, advanced);
       } else if (currentMode === 'hybrid') {
-        const wake = document.createElement('div');
-        wake.className = 'delivery-two-col';
-        const wakeLeft = document.createElement('div');
-        const wakeRight = document.createElement('div');
-        const wakeLeftTitle = document.createElement('div');
-        wakeLeftTitle.className = 'delivery-col-title';
-        wakeLeftTitle.textContent = '唤醒触发';
-        const wakeRightTitle = document.createElement('div');
-        wakeRightTitle.className = 'delivery-col-title';
-        wakeRightTitle.textContent = '接管与防抖';
-        wakeLeft.appendChild(wakeLeftTitle);
-        wakeRight.appendChild(wakeRightTitle);
-        for (const field of [
-          compactToggle('worlds.qqbot.replyWake', '引用自己时唤醒'),
-          compactToggle('worlds.qqbot.groupPokeWake', '戳 bot 视为唤醒'),
-        ]) {
-          if (field) wakeLeft.appendChild(field);
-        }
-        for (const field of [
-          compactNumber('worlds.qqbot.followWindowMinutes', '唤醒后临时接管', '分钟', '0 = 关闭接管'),
-          compactNumber('worlds.qqbot.wakeDebounceSeconds', '防抖等待', '秒', '0 = 关闭防抖'),
-          compactNumber('worlds.qqbot.wakeDebounceMaxMessages', '防抖封顶', '条', '同一个人最多攒几条'),
-        ]) {
-          if (field) wakeRight.appendChild(field);
-        }
-        wake.append(wakeLeft, wakeRight);
-        modeHost.appendChild(wake);
+        // 混合模式沿用同样的两栏：左=唤醒与接管（无批量推送项），右=消息防抖；
+        // 历史上下文是混合模式专属，单独一块放在下面。
+        const advanced = document.createElement('div');
+        advanced.className = 'delivery-two-col';
+        advanced.append(wakeTakeoverColumn(), debounceBlock());
+        const historyField = compactNumber('worlds.qqbot.historyBackfillLimit', '附带更早历史', '条');
+        const historyBlock = blockShell('历史上下文', ...(historyField ? [historyField] : []));
+        modeHost.append(advanced, historyBlock);
       } else if (currentMode === 'active') {
+        // 主动查收专属：私聊始终直投（其余模式私聊本来就直投，没有可观察差异）。
+        const direct = compactToggle('worlds.qqbot.alwaysDirectPrivate', '私聊始终直投');
+        modeHost.append(blockShell('私聊处理', ...(direct ? [direct] : [])));
         const note = document.createElement('div');
         note.className = 'delivery-empty';
-        note.textContent = '主动查收没有其他专属参数。普通消息进入未读箱，由 bot 主动 peek/read；私聊始终直投见接收侧，输入节流和断档补收见共通设置，群成员加入/退出直投见「群管理」页。';
+        note.textContent = '主动查收下普通消息进入未读箱，由 bot 主动 peek/read；输入节流和断档补收见共通设置，群成员加入/退出直投见「群管理」页。';
         modeHost.appendChild(note);
 
       } else {
@@ -1005,13 +1065,6 @@ const deliveryPanel: WebUiPanel = {
 
       const grid = ui.h('div', 'delivery-grid');
       const left = ui.sheet({ title: '消息投递模式' });
-      const leftTitle = left.el.querySelector('h3');
-      if (leftTitle) {
-        const restart = document.createElement('span');
-        restart.className = 'delivery-restart-hint';
-        restart.textContent = '重启后生效';
-        leftTitle.appendChild(restart);
-      }
       const modeSelect = ui.select({
         value: currentMode,
         options: DELIVERY_MODES.map((m) => ({ value: m.value, label: m.label })),
@@ -1021,7 +1074,16 @@ const deliveryPanel: WebUiPanel = {
           rebuildMode();
         },
       });
-      left.body.appendChild(ui.field('模式', modeSelect));
+      // 模式下拉占满整行；批量概览挪到右侧「批量投递（batch）」说明里，随参数实时刷新。
+      modeSelect.classList.add('delivery-mode-select-full');
+      // 下拉是这一页唯一需要重启才生效的项：单独做成高级块，配琥珀色「重启生效」标签。
+      const modeBlock = document.createElement('div');
+      modeBlock.className = 'delivery-block delivery-mode-block';
+      const restartTag = document.createElement('span');
+      restartTag.className = 'delivery-restart-hint delivery-mode-restart-tag';
+      restartTag.textContent = '重启后生效';
+      modeBlock.append(modeSelect, restartTag);
+      left.body.appendChild(modeBlock);
 
       modeHost = document.createElement('div');
       modeHost.className = 'delivery-mode-body';
@@ -1033,6 +1095,7 @@ const deliveryPanel: WebUiPanel = {
       for (const m of DELIVERY_MODES) {
         const item = document.createElement('div');
         item.className = 'delivery-mode-item';
+        modeItemEls.set(m.value, item);
         const name = document.createElement('div');
         name.className = 'delivery-mode-name';
         name.textContent = `${m.label}（${m.value}）`;
@@ -1040,6 +1103,11 @@ const deliveryPanel: WebUiPanel = {
         summary.className = 'delivery-mode-desc';
         summary.textContent = m.summary;
         item.append(name, summary);
+        if (m.value === 'batch') {
+          overviewEl = document.createElement('div');
+          overviewEl.className = 'delivery-summary delivery-mode-overview';
+          item.appendChild(overviewEl);
+        }
         modeList.appendChild(item);
       }
       right.body.appendChild(modeList);
@@ -1174,23 +1242,29 @@ const deliveryPanel: WebUiPanel = {
       timeHead.className = 'delivery-subhead';
       timeHead.textContent = '时间设置';
       const tzValue = String(values['worlds.qqbot.timezone'] ?? 'Asia/Shanghai');
-      const tzInput = ui.input({ value: tzValue, placeholder: 'Asia/Shanghai' });
+      // 输入框显示 UTC±N；配置里仍存 IANA 名（Intl 只认 IANA 名）。
+      const tzInput = ui.input({ value: displayZone(tzValue), placeholder: 'UTC+8 / Shanghai' });
       const commitTimezone = () => {
-        const next = tzInput.value.trim();
+        const next = parseZone(tzInput.value);
         try { new Intl.DateTimeFormat('zh', { timeZone: next }); }
-        catch { status.textContent = '时区无效，请输入 Asia/Shanghai 等时区名称或选择固定 UTC 偏移。'; status.classList.add('bad'); return; }
+        catch { status.textContent = '时区无效，请输入 UTC+8 这样的偏移，或 Asia/Shanghai 等时区名称。'; status.classList.add('bad'); return; }
+        tzInput.value = displayZone(next);
         if (next !== values['worlds.qqbot.timezone']) saveConfig('worlds.qqbot.timezone', next);
       };
       tzInput.addEventListener('change', commitTimezone);
       tzInput.addEventListener('keydown', event => { if (event.key === 'Enter') tzInput.blur(); });
       const offsets = Array.from({length: 27}, (_, i) => i - 12);
       const quick = ui.select({
-        value: '', options: [{ value: '', label: '选择固定 UTC 偏移' },
-          ...offsets.map(h => ({ value: fixedOffsetZone(h), label: 'UTC' + (h < 0 ? '' : '+') + h }))],
-        onChange: value => { if (value) { tzInput.value = value; commitTimezone(); quick.value = ''; } },
+        value: '', options: [{ value: '', label: '选择时区' },
+          ...offsets.map(h => ({ value: fixedOffsetZone(h), label: fixedZoneLabel(h) }))],
+        onChange: value => { if (value) { tzInput.value = displayZone(value); commitTimezone(); quick.value = ''; } },
       });
       const secondsToggle = compactToggle('worlds.qqbot.timeShowSeconds', '当前时间精确到秒');
-      timeBlock.append(timeHead, ui.field('时区名称', tzInput), quick);
+      // 手填与下拉同一行：左边输入，右边选固定偏移。
+      const tzRow = document.createElement('div');
+      tzRow.className = 'delivery-tz-row';
+      tzRow.append(ui.field('时区（UTC 偏移或时区名）', tzInput), quick);
+      timeBlock.append(timeHead, tzRow);
       if (secondsToggle) {
         secondsToggle.classList.add('timezone-seconds');
         timeBlock.appendChild(secondsToggle);
@@ -1198,11 +1272,32 @@ const deliveryPanel: WebUiPanel = {
 
       const imageAttachBlock = inlineToggleBlock(
         'worlds.qqbot.deliverImageAttachments',
-        '图片作为模型附件',
-        '主模型需支持看图；不支持时关掉并改用辅助视觉',
+        '主模型识图',
+        '不支持时请启用辅助视觉',
       );
-      const autoVideoBlock = toggleBlock('worlds.qqbot.autoVideoLink', '群视频链接自动回传');
-      const dropNoiseBlock = toggleBlock('worlds.qqbot.dropNoiseGroupText', '丢弃无用信息');
+      // 视频链接转视频文件：高级字段。开关关着时只显示这一行，白名单隐藏但值保留。
+      const autoVideoBlock = (() => {
+        const toggle = compactToggle('worlds.qqbot.autoVideoLink', '视频链接转视频文件');
+        const groups = compactText('worlds.qqbot.videoLinkGroups', '群白名单', 1, '群号用空格或逗号分隔，留空允许所有监听群');
+        if (!toggle && !groups) return null;
+        const block = makeBlock(toggle);
+        if (groups) {
+          groups.classList.add('delivery-video-groups');
+          groups.hidden = values['worlds.qqbot.autoVideoLink'] !== true;
+          const input = toggle?.querySelector('input');
+          input?.addEventListener('change', () => { groups.hidden = !input.checked; });
+          block.appendChild(groups);
+        }
+        return block;
+      })();
+      // 丢弃无用信息 + 不明确的群戳：同属接收侧过滤，合进一个块。
+      const noisePokeBlock = (() => {
+        const noise = compactToggle('worlds.qqbot.dropNoiseGroupText', '丢弃无用信息');
+        const poke = compactToggle('worlds.qqbot.ambiguousGroupPokeIsSelf', '不明确的群戳按自戳处理');
+        if (!noise && !poke) return null;
+        if (poke) poke.classList.add('delivery-merged-toggle');
+        return makeBlock(noise, poke);
+      })();
       const forwardLimitBlock = inlineNumberBlock('worlds.qqbot.forwardExpandLimit', '转发最多看', '条');
       const fileDirBlock = textBlock(
         'worlds.qqbot.fileDir',
@@ -1212,19 +1307,35 @@ const deliveryPanel: WebUiPanel = {
 
       const privateRedirectBlock = toggleBlock('worlds.qqbot.allowPrivateRedirect', '私聊分流');
       const mergeForwardBlock = toggleBlock('worlds.qqbot.forwardByMessageId', '合并转发');
+      // 图片库目录与发送方式左右并排，发送方式在右。
       const imageDirBlock = makeBlock(
-        compactText('worlds.qqbot.imageDir', '图片库目录', 1, '供发送 [图片:文件名] 使用；相对部署数据目录或绝对路径'),
-        compactSelect(
-          'worlds.qqbot.imageTransport',
-          '图片发送方式',
-          { auto: '自动', path: '本地路径', base64: 'Base64 内联' },
-          '远程协议端建议自动或 Base64',
-        ),
+        (() => {
+          const row = document.createElement('div');
+          row.className = 'delivery-image-row';
+          const dir = compactText(
+            'worlds.qqbot.imageDir',
+            '图片库目录',
+            1,
+            '供发送 [图片:文件名] 使用；相对部署数据目录或绝对路径',
+          );
+          const transport = compactSelect(
+            'worlds.qqbot.imageTransport',
+            '图片发送方式',
+            { auto: '自动', path: '本地路径', base64: 'Base64 内联' },
+            '远程协议端建议自动或 Base64',
+          );
+          if (dir) row.appendChild(dir);
+          if (transport) row.appendChild(transport);
+          return row;
+        })(),
       );
 
       const identityBlock = document.createElement('div');
       identityBlock.className = 'delivery-limit-block';
-      identityBlock.appendChild(blockHead('自称'));
+      const identityHead = blockHead('自称');
+      const selfDef = propMap.get('worlds.qqbot.selfName');
+      if (selfDef?.description) identityHead.appendChild(infoBadge(selfDef.description));
+      identityBlock.appendChild(identityHead);
       if (propMap.has('worlds.qqbot.selfName')) {
         const selfNameInput = ui.input({
           value: values['worlds.qqbot.selfName'] == null ? '' : String(values['worlds.qqbot.selfName']),
@@ -1243,13 +1354,9 @@ const deliveryPanel: WebUiPanel = {
       sendTitle.textContent = '发送侧';
       for (const block of [
         receiveTitle,
-        compactText('worlds.qqbot.triggerKeywords', '唤醒关键词', 2, '逗号或换行分隔；留空关闭'),
-        compactNumber('worlds.qqbot.historyBackfillLimit', '唤醒时附带更早历史', '条', '在未读上下文之外附带；0 = 不附带'),
-        fieldFor('worlds.qqbot.alwaysDirectPrivate'),
         imageAttachBlock,
         autoVideoBlock,
-        dropNoiseBlock,
-        toggleBlock('worlds.qqbot.ambiguousGroupPokeIsSelf', '不明确的群戳按自戳处理'),
+        noisePokeBlock,
         forwardLimitBlock,
         intervalBlock,
         gapBlock,
@@ -1263,10 +1370,10 @@ const deliveryPanel: WebUiPanel = {
         inlineToggleBlock('worlds.qqbot.sendEndsTurn', 'QQ 发送后结束本轮', '关闭后可先发进度再继续任务。重启后生效。'),
         privateRedirectBlock,
         mergeForwardBlock,
-        imageDirBlock,
         antiBlock,
         groupBlock,
         replyBlock,
+        imageDirBlock,
         identityBlock,
       ]) {
         if (block) rightLimits.appendChild(block);

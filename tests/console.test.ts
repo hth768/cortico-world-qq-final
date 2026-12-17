@@ -81,6 +81,12 @@ test('四个面板用 Cortico 控件完成设置、诊断和事件查看', async
   change(mode, 'batch');
   await settle();
   assert.match(root.querySelector('.delivery-summary').textContent, /满条即投.*间隔 15 秒/);
+  assert.doesNotMatch(root.textContent, /允许即时发言/);
+  assert.ok(select('label', 'QQ 发送后结束本轮'));
+  const push = select('.delivery-field-label', '推送接管').closest('.delivery-field')!.querySelector('input')!;
+  change(push, '2');
+  assert.deepEqual(writes.at(-1).patch, { 'worlds.qqbot.batchFollowWindowMinutes': 2 });
+  assert.match(root.querySelector('.delivery-summary').textContent, /推送成功后接管 2 分钟/);
   const follow = select('label', '批量回复后临时接管').querySelector('input')!;
   assert.equal(follow.checked, true);
   follow.click();
@@ -95,8 +101,9 @@ test('四个面板用 Cortico 控件完成设置、诊断和事件查看', async
   assert.ok(keywords);
   change(keywords, '小鱼\n收到'); await settle();
   assert.deepEqual(writes.at(-1), {group:'world:qqbot',patch:{'worlds.qqbot.triggerKeywords':'小鱼\n收到'}});
-  const zone = root.querySelector('input[placeholder="Asia/Shanghai"]');
+  const zone = root.querySelector('input[placeholder="UTC+8 / Shanghai"]');
   change(zone, 'Asia/Kathmandu');
+  assert.match(zone.value, /UTC\+5:45/);
   assert.deepEqual(writes.at(-1).patch, {'worlds.qqbot.timezone':'Asia/Kathmandu'});
 
   await mount('sense');
