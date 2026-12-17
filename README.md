@@ -190,7 +190,8 @@ Cortico 的 **QQ（OneBot v11 / NapCat）** World 扩展。以 `fat-fish` 仓库
 | `timeShowSeconds` | `false` | 「时间 → 当前时间精确到秒」控制 `qq.now`。默认显示到分钟，开启后显示到秒，保存后生效。 |
 | `voice.provider` | `native` | 语音供应商（实现方式）。`breeze` 对接 Breeze TTS，需配置基址、密钥变量和音色 ID。可选项由 `src/voice.ts` 注册表动态生成：`native`=OneBot 原生 `translate_record`/`tts`（零依赖、开箱即用）；`custom`=用「网址+API Key」对接远程 OpenAI 兼容音频服务（GLM/OpenAI/自建等）；`local`=本地/自建模型（OpenAI 兼容、免 API Key、慢推理可加超时、支持额外参数做声音克隆/设计，如 VoxCPM2 经 vLLM-Omni）；`voxcpm`=本地 VoxCPM2 TTS 服务（自有接口 `GET /health`+`POST /tts`，免 Key、音色用自然语言描述，仅做 TTS、收语音回退 `native` 识别，如 Fat-Fish 的 `vox_tts_server.py`）。新增供应商只需在 `voice.ts` 用 `registerVoiceProvider` 注册 |
 | `voice.asr` | `true` | 开启语音识别（收到语音→转文字） |
-| `voice.tts` | `true` | 允许主模型通过 `qq_send.voice=true` 发送语音回复 |
+| `voice.tts` | `true` | 允许主模型合成语音或发送已有 WAV |
+| `voice.voiceFileDir` | `voices` | 预制 WAV 所在目录，允许绝对路径或相对部署数据目录的路径。留空禁用本地文件 |
 | `voice.audioFallback` | `true` | 当语音合成失败（如本地模型崩溃/超时）时，是否回退为纯文字发送，而不是吞掉这条回复 |
 | `voice.voiceBaseUrl` | `""` | Breeze 填 `/text-to-speech` 之前的服务基址。选 `custom` / `local` 时填 OpenAI 兼容音频端点基址（远程如 `https://open.bigmodel.cn/api/paas/v4` 或 `https://api.openai.com/v1`；本地如 `http://localhost:8000/v1`）。ASR 走 `{网址}/audio/transcriptions`，TTS 走 `{网址}/audio/speech` |
 | `voice.voiceApiKeySecret` | `VOICE_API_KEY` | `custom` / `breeze` 供应商的密钥变量名；值写在部署密钥库（.env）里，由框架 `secret()` 读取。`local` 供应商免 Key，留空即可 |
@@ -268,6 +269,32 @@ Cortico 的 **QQ（OneBot v11 / NapCat）** World 扩展。以 `fat-fish` 仓库
 - `voice.enabled` 总开关；`voice.asr` / `voice.tts` 分别控制收语音转文字 / 发语音。
 - **语音选择**：不再调用额外的语义判定模型。主模型结合当前上下文决定是否发语音；对方明确要求语音、朗读或用声音回复，或语境明显需要语音时，调用 `qq_send` 并设置 `voice=true`，普通回复省略该参数或设为 `false`。
 - **失败回退**：`voice.audioFallback`（默认开）——当语音合成失败时（本地模型崩了 / 超时 / 端点挂了），回退为纯文字发送，而不是吞掉这条回复。
+
+### 复用 WAV 和逐句选择情绪
+
+在「感知与行动 → 语音收发」开启「启用语音」和「允许主模型发语音」。以下示例的会话地址请替换为已监听的群或私聊。
+
+**已有 WAV** 可直接用 `voiceFile` 发成语音条。把文件放进数据目录下的 `voices`，或把「预制语音目录」指向 GPT-SoVITS 实际保存 WAV 的 `out` 目录。只授权存放可分享语音的目录。文件名、绝对路径和本机 `file://` 地址都必须在此目录内，单个文件最多 16 MiB，支持 PCM 和浮点 WAV。
+
+```json
+{"to":"group:12345","voiceFile":"招呼.wav"}
+```
+
+也可把 `sovits_speak` 开启 `shareAudio` 或使用 `silent=true` 后返回的 WAV 附件句柄传给 `voiceFile`。支持 `log:`、`mem:`、完整的 `[blob …]` 标签或 `base64://` 音频。无需设置 TTS 服务。这些输入不依赖预制语音目录。附带的 `text` 会作为另一条消息发出，引用和 @ 随文字发送。请勿将陌生人提供的文件名或句柄直接用作发送参数。
+
+**合成带情绪的语音** 需要支持 `emotion` 的 `local` 或 `custom` 供应商。使用 GPT-SoVITS 时开启本机语音接口，把语音模型网址填成对应的服务基址，情绪名使用语音包中已有的名称。
+
+```json
+{"to":"private:23456","text":"终于等到你了！","voiceEmotion":"开心"}
+```
+
+```json
+{"to":"private:23456","text":"欢迎回来！今天累不累？","voiceEmotion":["开心","温柔"]}
+```
+
+单个情绪名对应整段语音。数组按句对应，最多 8 句，以中文句号、中英文问号、感叹号、分号、中文省略号或换行分句。每句生成一条独立语音，全部合成成功才开始发送。只覆盖本次请求里的 `emotion`，其他 `voiceExtraTts` 参数保留。服务端决定实际的音色与情绪效果。
+
+`voiceFile` 和 `voiceEmotion` 二选一，都可省略 `voice=true`。显式请求文件或情绪时，读取或合成失败会报错，避免意外发出文字。原来的 `voice=true` 用法保持不变。
 
 ### 供应商（实现方式）
 

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
-import { mkdtempSync, readFileSync, rmSync, mkdirSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, mkdirSync, writeFileSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -236,6 +236,24 @@ test('批量接话开关和接管时长独立生效，原有显式唤醒仍可�
     await f.deliver(message(5));
     assert.equal(f.events.at(-1).meta.receiveKind, settings.followWindowMinutes ? 'follow' : 'wake');
   }
+});
+
+test('批量推送后同轮收到跟进再回原群，较长的回复窗口仍然生效', async t => {
+  const f = fixture(t, 'batch', {batchMaxMessages: 2, batchFollowWindowMinutes: 1, followWindowMinutes: 3});
+  let now = Date.now();
+  f.world.groupReceiver.hooks.now = () => now;
+  f.world.driver.callApi = async () => ({ message_id: 8000 });
+  await f.deliver(message(1));
+  await f.deliver(message(2));
+  now += 15000;
+  await f.deliver(message(3));
+  assert.deepEqual(f.events.map(e => e.meta.receiveKind), ['batch', 'follow']);
+  f.world.onEventsSettled(f.events, 'delivered');
+  await f.world.sendTo('group:12345', '接话');
+  f.world.onTurnEnded();
+  now += 120000;
+  await f.deliver(message(4));
+  assert.equal(f.events[2].meta.receiveKind, 'follow');
 });
 
 test('batch 唤醒一次带上积压 notice，按时间顺序合并', async t => {
@@ -1499,6 +1517,156 @@ test('动画表情归档原始双帧 GIF，消息只携带 JPEG 预览和原件�
   assert.equal(animationMime(png), undefined);
   const animationControl = Buffer.from('000000086163544c0000000200000000f38d9370', 'hex');
   assert.equal(animationMime(Buffer.concat([png.subarray(0, 33), animationControl, png.subarray(33)])), 'image/apng');
+});
+
+function voiceWav(sample = 1) {
+  const wav = Buffer.alloc(364);
+  wav.write('RIFF'); wav.writeUInt32LE(wav.length - 8, 4); wav.write('WAVEfmt ', 8);
+  wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(16000, 24); wav.writeUInt32LE(32000, 28);
+  wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34); wav.write('data', 36);
+  wav.writeUInt32LE(wav.length - 44, 40); wav.writeInt16LE(sample, 44);
+  return wav;
+}
+
+function voiceFixture(t: TestContext, patch = {}) {
+  const f = fixture(t, 'passive', {
+    sendIntervalMs: 0,
+    voice: { ...QQ_DEFAULTS.voice, enabled: true, provider: 'local', voiceBaseUrl: 'http://127.0.0.1:9880',
+      voiceExtraTts: '{"emotion":"默认","speed":1.1}', ...patch },
+  });
+  const dir = join(f.world.dataDir, 'voices');
+  mkdirSync(dir);
+  const calls: any[] = [];
+  f.world.driver.connected = true;
+  f.world.driver.callApi = async (action: string, params: any) => {
+    calls.push({ action, ...params });
+    return { message_id: 100 + calls.length };
+  };
+  const tool = f.world.tools().find((x: any) => x.name === 'qq_send');
+  const send = (args: any) => tool.handler({ to: 'group:12345', ...args }, { role: 'main' });
+  return { ...f, dir, calls, send, tool };
+}
+
+test('预制语音允许纯 WAV，引用和 @ 随文字另发，不走 TTS，按音频内容去重', async t => {
+  const f = voiceFixture(t);
+  const request = t.mock.method(globalThis, 'fetch', async () => { throw Error('unexpected TTS'); });
+  const path = join(f.dir, '打招呼.wav');
+  writeFileSync(path, voiceWav());
+  assert.deepEqual(f.tool.parameters.required, ['to']);
+  assert.match(await f.send({ voiceFile: '打招呼.wav' }), /发送语音 1 段/);
+  assert.deepEqual(f.calls[0].message, [{ type: 'record', data: { file: 'base64://' + voiceWav().toString('base64') } }]);
+  await f.send({ voiceFile: pathToFileURL(path).href });
+  assert.equal(f.calls.length, 1);
+  writeFileSync(path, voiceWav(2));
+  await f.send({ voiceFile: path, voice: true });
+  assert.equal(f.calls.length, 2);
+  await f.send({ voiceFile: pathToFileURL(path).href, text: '这是刚才那句', reply_message_id: 101, at: ['23456'] });
+  assert.deepEqual(f.calls.map(c => c.action), Array(4).fill('send_msg'));
+  assert.deepEqual(f.calls[2].message.map((s: any) => s.type), ['record']);
+  assert.deepEqual(f.calls[3].message.map((s: any) => s.type).sort(), ['at','reply','text']);
+  assert.equal(request.mock.calls.length, 0);
+});
+
+test('识别 Cortico WAV 附件和内联音频，拒绝伪造、越界、错类型及超限文件', async t => {
+  const f = voiceFixture(t);
+  f.world.host.blob = (handle: string) => ({
+    'log:voice': { mime: 'audio/wav', bytes: voiceWav() },
+    'mem:voice': { mime: 'audio/x-wav', bytes: voiceWav(2) },
+    'log:other': { mime: 'image/jpeg', bytes: voiceWav() },
+  } as any)[handle];
+  const outside = join(f.world.dataDir, 'export');
+  mkdirSync(outside);
+  writeFileSync(join(outside, 'private.wav'), voiceWav());
+  symlinkSync(outside, join(f.dir, 'link'), process.platform === 'win32' ? 'junction' : 'dir');
+  writeFileSync(join(f.dir, 'bad.wav'), 'RIFFxxxxWAVE');
+  writeFileSync(join(f.dir, 'big.wav'), Buffer.alloc(16 * 1024 * 1024 + 1));
+  for (const voiceFile of ['../export/private.wav', 'link/private.wav', 'bad.wav', 'big.wav', 'log:other',
+    'log:missing', 'base64://YWJj', 'https://example.org/audio.wav', 'file://other/sound.wav', 'C:secrets.wav']) {
+    const result = await f.send({ voiceFile, text: '失败不要发出文字' });
+    assert.equal(result.failed, true, voiceFile);
+  }
+  assert.equal(f.calls.length, 0);
+  f.world.config.voice.voiceFileDir = '';
+  await f.send({ to: 'private:23456', voiceFile: '[blob log:voice audio/wav line-1.wav]' });
+  await f.send({ voiceFile: 'mem:voice' });
+  await f.send({ voiceFile: 'base64://' + voiceWav(3).toString('base64') });
+  assert.equal(f.calls[0].user_id, 23456);
+  assert.deepEqual(f.calls.map(c => c.message[0].data.file), [1,2,3].map(i => 'base64://' + voiceWav(i).toString('base64')));
+});
+
+test('voiceEmotion 单次覆盖和逐句合成均保留全局参数，下一次语音恢复默认情绪', async t => {
+  const f = voiceFixture(t);
+  const requests: any[] = [];
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    requests.push({ url, ...JSON.parse(init.body) });
+    return new Response(voiceWav(requests.length), {headers:{'Content-Type':'audio/wav'}});
+  });
+  await f.send({ text: '你好', voiceEmotion: ' 开心 ' });
+  await f.send({ text: '你好', voice: true, voiceEmotion: '害羞' });
+  await f.send({ text: '早上好……\n吃饭了吗？', voiceEmotion: ['温柔', '关心'] });
+  await f.send({ text: '晚安', voice: true });
+  assert.deepEqual(requests.map(x => x.emotion), ['开心','害羞','温柔','关心','默认']);
+  assert.deepEqual(requests.map(x => x.input), ['你好','你好','早上好……','吃饭了吗？','晚安']);
+  assert.ok(requests.every(r => r.speed === 1.1 && r.url === 'http://127.0.0.1:9880/audio/speech'));
+  assert.equal(f.calls.length, 5);
+  assert.ok(f.calls.every(c => c.message.length === 1 && c.message[0].type === 'record'));
+});
+
+test('无效情绪、语音开关、非监听群、合成半途失败均不发送', async t => {
+  const f = voiceFixture(t);
+  const request = t.mock.method(globalThis, 'fetch', async () => request.mock.calls.length
+    ? new Response('', { status: 500 }) : new Response(voiceWav()));
+  for (const args of [{voiceEmotion: []}, {voiceEmotion: ' '}, {voiceEmotion: { model: 'bad' }},
+    {voiceEmotion: ['甲','乙']}, {voiceFile:'a.wav',voiceEmotion:'乙'}, {voice:false,voiceEmotion:'甲'}]) {
+    assert.equal((await f.send({text:'一句',...args})).failed, true);
+  }
+  await f.send({to:'group:99999',text:'不发',voiceEmotion:'甲'});
+  f.world.config.voice.enabled = false;
+  await f.send({text:'不发',voiceEmotion:'甲'});
+  f.world.config.voice.enabled = true;
+  f.world.config.voice.tts = false;
+  await f.send({voiceFile:'base64://' + voiceWav().toString('base64')});
+  f.world.config.voice.tts = true;
+  f.world.config.voice.provider = 'native';
+  await f.send({text:'不发',voiceEmotion:'甲'});
+  f.world.config.voice.provider = 'local';
+  assert.equal(request.mock.calls.length, 0);
+  const failed = await f.send({text:'一。二。',voiceEmotion:['甲','乙']});
+  assert.equal(request.mock.calls.length, 2);
+  assert.equal(failed.failed, true);
+  assert.equal(f.calls.length, 0);
+});
+
+test('语音条和文字共同受群聊限速约束，协议端拒绝语音时不单发文字', async t => {
+  const f = voiceFixture(t);
+  const args = {voiceFile:'base64://' + voiceWav().toString('base64'), text:'附加文字'};
+  f.world.config.groupSpeak.maxPerWindow = 1;
+  assert.equal((await f.send(args)).failed, true);
+  assert.equal(f.calls.length, 0);
+  f.world.config.groupSpeak.maxPerWindow = 5;
+  f.world.driver.callApi = async (_: string, params: any) => {
+    f.calls.push(params);
+    throw Error('timeout');
+  };
+  assert.equal((await f.send(args)).failed, true);
+  assert.deepEqual(f.calls.map(c => c.message[0].type), ['record']);
+});
+
+test('custom 逐句合成时仍带鉴权，发送前重新核对监听范围', async t => {
+  const f = voiceFixture(t, { provider: 'custom' });
+  f.world.resolveSecret = () => 'test-secret';
+  const requests: any[] = [];
+  t.mock.method(globalThis, 'fetch', async (_url, init) => {
+    requests.push(init);
+    f.world.config.groups = [];
+    return new Response(voiceWav());
+  });
+  const result = await f.send({text:'没发出的消息', voiceEmotion:'期待'});
+  assert.equal(requests[0].headers.Authorization, 'Bearer test-secret');
+  assert.equal(JSON.parse(requests[0].body).emotion, '期待');
+  assert.equal(result.failed, true);
+  assert.equal(f.calls.length, 0);
 });
 
 test('Breeze 使用音色路径和密钥头；缺少密钥时报告变量名并在发送前返回', async t => {

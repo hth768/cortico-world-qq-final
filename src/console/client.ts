@@ -2043,6 +2043,7 @@ const sensePanel: WebUiPanel = {
           if (providerDef) providerRow.appendChild(fieldFor(providerDef, (v) => renderProviderFields(String(v))));
           appendField(providerRow, 'worlds.qqbot.voice.tts');
           left.appendChild(providerRow);
+          appendField(left, 'worlds.qqbot.voice.voiceFileDir');
           left.appendChild(providerFields);
           right.appendChild(providerNotes);
           renderProviderFields(String(values[VOICE_PROVIDER_ENABLED] ?? 'native'));

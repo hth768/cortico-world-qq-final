@@ -172,7 +172,7 @@ registerVoiceProvider(nativeProvider);
  */
 export function splitIntoSentences(text: string): string[] {
   const norm = (text ?? '').replace(/\r/g, '').replace(/[ \t ]+/g, ' ');
-  const parts = norm.split(/(?<=[。！？!?；;…\n])/);
+  const parts = norm.split(/(?<=[。！？!?；;…\n])(?![。！？!?；;…\n])/);
   const out: string[] = [];
   for (const p of parts) {
     const s = p.trim();

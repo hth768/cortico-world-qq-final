@@ -92,11 +92,33 @@
           },
           "text": {
             "type": "string",
-            "description": "要发送的消息正文。可用 #编号 引用回复某条消息。"
+            "description": "正文，可用 #编号 引用。发送 voiceFile 时可省略，填写则另发文字。"
           },
           "voice": {
             "type": "boolean",
             "description": "对方要求语音、朗读或语境需要时设 true。"
+          },
+          "voiceFile": {
+            "type": "string",
+            "description": "直接发 WAV 语音条。填预制语音目录中的文件名或已有 log:/mem: 音频句柄。不要编造。"
+          },
+          "voiceEmotion": {
+            "description": "支持 emotion 的 local/custom 服务。填整段情绪名，或按句号、问号、叹号、分号、省略号或换行分句后逐句给情绪名。与 voiceFile 互斥。",
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64
+              },
+              {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 8,
+                "items": {
+                  "type": "string",
+                  "maxLength": 64
+                }
+              }
+            ]
           },
           "reply_message_id": {
             "type": "number",
@@ -111,16 +133,15 @@
           }
         },
         "required": [
-          "to",
-          "text"
+          "to"
         ]
       },
       "tags": [
         "speak"
       ],
       "summary": {
-        "zh": "回复 QQ 消息的唯一渠道:往群或私聊发一条消息,可引用回复、@人,由主模型决定是否转成语音。",
-        "en": "The only way to answer a QQ message: send one to a group or private chat, with quoting, mentions, and an optional voice reply chosen by the main model."
+        "zh": "回复 QQ 群聊和私聊，可引用、@人、发送预制 WAV 或合成带情绪的语音。",
+        "en": "Reply to a QQ group or private chat with text, quotes, mentions, a WAV recording, or synthesized speech with optional emotion."
       }
     },
     {

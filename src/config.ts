@@ -300,6 +300,8 @@ export interface QQWorldConfig {
     voiceTimeout: number;
     /** TTS 额外参数(JSON 字符串)：合并进 /audio/speech 请求体，用于本地模型的声音克隆/声音设计等高级特性（如 VoxCPM2 的 reference_audio / voice_design / language）。留空 {} 表示无。 */
     voiceExtraTts: string;
+    /** 预制 WAV 根目录，相对路径基于 dataDir，留空关闭本地文件。 */
+    voiceFileDir: string;
     /** VoxCPM 本地 TTS 服务基址（provider 选 voxcpm 时必填），如 http://127.0.0.1:8765。 */
     voxcpmUrl: string;
     /** VoxCPM 音色描述（自然语言），如「温柔女声」。 */
@@ -554,6 +556,7 @@ export const QQ_DEFAULTS: QQWorldConfig = {
     voiceTtsModel: 'tts-1',
     voiceTimeout: 120,
     voiceExtraTts: '{}',
+    voiceFileDir: 'voices',
     voxcpmUrl: 'http://127.0.0.1:8765',
     voxcpmVoiceDesc: '一个可爱的二次元萌妹，声音娇俏甜美软糯，语速轻快活泼，带点撒娇黏人的语气，像游戏里的吉祥物少女',
     voxcpmSpeed: 1.0,
@@ -885,7 +888,8 @@ export const QQ_PATCH_KEYS: string[] = [
     description: '语音供应商（实现方式）：下拉项由 voice.ts 注册的供应商动态生成。native=OneBot 原生 translate_record/tts（零依赖）；breeze=Breeze TTS（需基址、密钥变量和音色 ID）；custom=用配置页填写的模型网址+API Key 对接远程 OpenAI 兼容音频服务；local=本地/自建模型（免 API Key，慢推理可加超时，支持额外参数做声音克隆/设计，如 VoxCPM2 经 vLLM-Omni）；voxcpm=本地 VoxCPM2 TTS 服务（自有接口，音色用自然语言描述，免 API Key，收语音回退 native 识别）。新增供应商只需在 voice.ts 用 registerVoiceProvider 注册。',
   },
   'worlds.qqbot.voice.asr': { type: 'boolean', title: '收语音转文字', 'x-hot': false, description: '控制收到的语音消息是否转写。音频附件回退和视频音轨识别分别由各自设置控制。' },
-  'worlds.qqbot.voice.tts': { type: 'boolean', title: '允许主模型发语音', 'x-hot': false, description: '开启后，主模型可在 qq_send 中将 voice 设为 true，把回复合成为语音；是否发语音由主模型结合上下文直接决定。' },
+  'worlds.qqbot.voice.tts': { type: 'boolean', title: '允许主模型发语音', 'x-hot': false, description: '允许通过 qq_send 合成语音或发送已有的 WAV。支持 emotion 的 local、custom 服务可用 voiceEmotion 逐句选择情绪。' },
+  'worlds.qqbot.voice.voiceFileDir': { type: 'string', title: '预制语音目录', 'x-hot': true, description: '仅允许读取此目录内的 WAV，最多 16 MiB。相对路径基于部署数据目录，默认 voices。可指定 GPT-SoVITS 的 out 目录，留空禁用本地文件。其他扩展提供的 WAV 附件不依赖该目录。' },
   'worlds.qqbot.voice.audioFallback': { type: 'boolean', title: 'ASR 失败回退音频', 'x-hot': false, description: 'ASR 取不到文字时，把音频作为 blob 丢给多模态模型听（需模型支持 audio/wav）。' },
   'worlds.qqbot.voice.voiceBaseUrl': { type: 'string', title: '语音模型网址', 'x-hot': false, description: 'Breeze 填 /text-to-speech 前的基址（含服务所需版本路径）。custom / local 填OpenAI 兼容音频端点基址。远程如 https://open.bigmodel.cn/api/paas/v4 或 https://api.openai.com/v1；本地如 http://localhost:8000/v1（VoxCPM2 经 vLLM-Omni）。ASR 走 {网址}/audio/transcriptions，TTS 走 {网址}/audio/speech。' },
   'worlds.qqbot.voice.voiceApiKeySecret': { type: 'string', title: '语音 API Key 变量', 'x-hot': false, description: 'custom / breeze 的密钥变量名（密钥在控制台密钥库填写，默认 VOICE_API_KEY）。local 供应商免 API Key，留空即可。' },
@@ -1182,6 +1186,7 @@ export function normalizeConfig(raw: QQConfigSection): QQWorldConfig {
   if (typeof vc.voiceTtsModel !== 'string' || !vc.voiceTtsModel) vc.voiceTtsModel = QQ_DEFAULTS.voice.voiceTtsModel;
   if (typeof vc.voiceTimeout !== 'number' || !(vc.voiceTimeout > 0)) vc.voiceTimeout = QQ_DEFAULTS.voice.voiceTimeout;
   if (typeof vc.voiceExtraTts !== 'string') vc.voiceExtraTts = QQ_DEFAULTS.voice.voiceExtraTts;
+  vc.voiceFileDir = typeof vc.voiceFileDir === 'string' ? vc.voiceFileDir.trim() : QQ_DEFAULTS.voice.voiceFileDir;
   if (typeof vc.voxcpmUrl !== 'string' || !vc.voxcpmUrl) vc.voxcpmUrl = QQ_DEFAULTS.voice.voxcpmUrl;
   if (typeof vc.voxcpmVoiceDesc !== 'string' || !vc.voxcpmVoiceDesc) vc.voxcpmVoiceDesc = QQ_DEFAULTS.voice.voxcpmVoiceDesc;
   if (typeof vc.voxcpmSpeed !== 'number' || !(vc.voxcpmSpeed > 0)) vc.voxcpmSpeed = QQ_DEFAULTS.voice.voxcpmSpeed;

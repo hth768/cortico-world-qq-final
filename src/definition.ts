@@ -15,8 +15,8 @@ const TOOL_SUMMARIES: Record<string, DescribeText> = {
     en: 'QQ inbox: inspect counts, read newest or oldest messages, clear unread items, or schedule a check.',
   },
   qq_send: {
-    zh: '回复 QQ 消息的唯一渠道:往群或私聊发一条消息,可引用回复、@人,由主模型决定是否转成语音。',
-    en: 'The only way to answer a QQ message: send one to a group or private chat, with quoting, mentions, and an optional voice reply chosen by the main model.',
+    zh: '回复 QQ 群聊和私聊，可引用、@人、发送预制 WAV 或合成带情绪的语音。',
+    en: 'Reply to a QQ group or private chat with text, quotes, mentions, a WAV recording, or synthesized speech with optional emotion.',
   },
   qq_confirm_send: {
     zh: '兼容别名:qq_send 现已直接发送,通常无需调用。',

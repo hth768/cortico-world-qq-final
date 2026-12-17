@@ -108,6 +108,7 @@ test('四个面板用 Cortico 控件完成设置、诊断和事件查看', async
 
   await mount('sense');
   select('button','语音收发').click(); await settle();
+  assert.match(root.textContent, /预制语音目录/);
   const download = select('button','下载/校验 ASR 模型');
   assert.equal(download.closest('[hidden]'), null);
   download.click(); await settle();
