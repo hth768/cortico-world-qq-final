@@ -185,6 +185,9 @@ type ListenOverview = {
   mode?: string;
   groups: ListenGroupRow[];
   mentionGroups?: ListenMentionGroupRow[];
+  privateMode?: 'whitelist' | 'blacklist';
+  privateBlacklist?: number[];
+  autoListenNewFriends?: boolean;
   friends: ListenFriendRow[];
   conversations: Array<{address: string; label: string; kind: string; active: boolean; members: number}>;
 };
@@ -202,7 +205,7 @@ const listenPanel: WebUiPanel = {
     ctx.root.appendChild(page);
 
     const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
-    const save = async (patch: Record<string, string>, label: string) => {
+    const save = async (patch: Record<string, string | boolean>, label: string) => {
       if (host.inert) return;
       host.inert = true;
       toolbar.inert = true;
@@ -327,7 +330,8 @@ const listenPanel: WebUiPanel = {
           });
           del.classList.add('listen-del-btn');
           del.title = '从监听目录删除';
-          friendTable.addRow([{ text: String(f.id), cls: 'mono' }, f.nickname || '—', listen.el, del]);
+          const blocked = data.privateBlacklist?.includes(f.id);
+          friendTable.addRow([{ text: String(f.id), cls: 'mono' }, f.nickname || '—', blocked ? '已屏蔽' : listen.el, del]);
         }
       }
       friendSheet.appendChild(friendTable.el);
@@ -442,7 +446,36 @@ const listenPanel: WebUiPanel = {
       }
       if (!data.conversations.length) table.clear('暂无会话');
       active.body.appendChild(table.el);
-      host.append(batch.el, active.el);
+      const rules = ui.foldSheet('private-rules', { title: '私聊监听规则' });
+      const mode = ui.select({
+        value: data.privateMode ?? 'whitelist',
+        options: [{ value: 'whitelist', label: '白名单（仅目录内）' }, { value: 'blacklist', label: '黑名单（含陌生人）' }],
+      });
+      const denied = ui.input({ value: (data.privateBlacklist ?? []).join(' '), placeholder: '多个 QQ 号用空格或逗号分隔' });
+      let autoListen = !!data.autoListenNewFriends;
+      const auto = ui.checkbox('新好友自动加入监听并通知模型（不会通过好友申请）', {
+        checked: autoListen, onChange: checked => { autoListen = checked; },
+      });
+      rules.body.append(
+        ui.field('私聊监听模式', mode),
+        ui.msgline('黑名单模式接收所有未屏蔽、未暂停的私聊，包括陌生人。从目录删除不会屏蔽该号码。'),
+        ui.field('私聊黑名单（两种模式均禁止收发）', denied),
+        auto.el,
+        ui.button('保存私聊规则', { onClick: () => {
+          const ids = denied.value.trim().split(/[\s,，]+/).filter(Boolean);
+          if (ids.some(id => !/^[1-9]\d*$/.test(id) || !Number.isSafeInteger(Number(id)))) {
+            status.textContent = '请在私聊黑名单中填写有效的 QQ 号。';
+            status.classList.add('bad');
+            return;
+          }
+          void save({
+            'worlds.qqbot.privateMode': mode.value,
+            'worlds.qqbot.privateBlacklist': [...new Set(ids)].join(' '),
+            'worlds.qqbot.autoListenNewFriends': autoListen,
+          }, '私聊规则');
+        } }),
+      );
+      host.append(rules.el, batch.el, active.el);
     };
 
     const load = async () => {
@@ -1428,6 +1461,8 @@ const STICKER_EXTRA_KEYS = [
 const AUTOSPLIT_KEYS = [
   'worlds.qqbot.splitReplyBySentence',
   'worlds.qqbot.sentencesPerMessage',
+  'worlds.qqbot.splitByComma',
+  'worlds.qqbot.splitCommaMinChars',
   'worlds.qqbot.splitMinSentenceChars',
   'worlds.qqbot.splitNoSplitChars',
   'worlds.qqbot.splitForwardChars',
@@ -1709,7 +1744,12 @@ const sensePanel: WebUiPanel = {
             unbold: true,
             inlineBoolean: true,
           };
+          if (def.key === 'worlds.qqbot.proactive.prompt' || def.key === 'worlds.qqbot.qzone.postPrompt') {
+            opts.multiline = true;
+            opts.rows = 4;
+          }
           if (def.key === 'worlds.qqbot.proactive.mode') opts.labels = PROACTIVE_MODE_LABELS;
+          if (def.key === 'worlds.qqbot.voice.ttsFailure') opts.labels = { stop: '停止发送（默认）', text: '回退文字' };
           if (def.key === 'worlds.qqbot.atPosition') opts.labels = { head: '第一条开头', tail: '最后一条末尾' };
           if (def.key === ASR_MODE_KEY) opts.labels = ASR_MODE_LABELS;
           if (def.key.startsWith('worlds.qqbot.asr.')) opts.rows = 1;
@@ -1923,6 +1963,8 @@ const sensePanel: WebUiPanel = {
           right.className = 'sense-col';
           for (const key of [
             'worlds.qqbot.sentencesPerMessage',
+            'worlds.qqbot.splitByComma',
+            'worlds.qqbot.splitCommaMinChars',
             'worlds.qqbot.splitMinSentenceChars',
             'worlds.qqbot.splitNoSplitChars',
             'worlds.qqbot.splitForwardChars',
@@ -1993,6 +2035,8 @@ const sensePanel: WebUiPanel = {
           right.className = 'sense-col';
           appendField(left, 'worlds.qqbot.proactive.mode');
           appendField(left, 'worlds.qqbot.proactive.withNickname');
+          appendField(left, 'worlds.qqbot.proactive.allowSkip');
+          appendField(left, 'worlds.qqbot.proactive.prompt');
           appendField(right, 'worlds.qqbot.proactive.dailyQuota');
           appendField(right, 'worlds.qqbot.proactive.minGapMin');
           cols.append(left, right);
@@ -2043,6 +2087,7 @@ const sensePanel: WebUiPanel = {
           if (providerDef) providerRow.appendChild(fieldFor(providerDef, (v) => renderProviderFields(String(v))));
           appendField(providerRow, 'worlds.qqbot.voice.tts');
           left.appendChild(providerRow);
+          appendField(left, 'worlds.qqbot.voice.ttsFailure');
           appendField(left, 'worlds.qqbot.voice.voiceFileDir');
           left.appendChild(providerFields);
           right.appendChild(providerNotes);
@@ -2299,6 +2344,8 @@ const sensePanel: WebUiPanel = {
           const right = document.createElement('div');
           right.className = 'sense-col';
           appendField(left, 'worlds.qqbot.qzone.postReminderEnabled');
+          appendField(left, 'worlds.qqbot.qzone.allowSkip');
+          appendField(left, 'worlds.qqbot.qzone.postPrompt');
           const imageKey = 'worlds.qqbot.qzone.imageMode';
           const imageDef = byKey.get(imageKey);
           if (imageDef) {

@@ -157,6 +157,10 @@ const EVENTS: EventDescribe[] = [
     },
   },
   {
+    type: 'qq.friend-added',
+    description: { zh: '新好友已加入私聊监听目录。', en: 'A new friend has joined the private conversation roster.' },
+  },
+  {
     type: 'qq.proactive',
     description: {
       zh: '主动说话调度器唤起的一次主动发言:由 qq_proactive 触发器或定时 routine 发起,进入本轮主动处理。',
@@ -204,7 +208,7 @@ export const definition: WorldDefinition<QQConfigSection> = {
   create(ctx) {
     // 密钥一律走框架 WorldContext.secret（部署 .env，按部署隔离）；
     // 不得自行扫描 providers/*/.env（认证评审 #104）。
-    return new QQWorld(ctx.cfg, ctx.packageDir, ctx.dataDir, (name) => ctx.secret(name));
+    return new QQWorld(ctx.cfg, ctx.packageDir, ctx.dataDir, (name) => ctx.secret(name), ctx.persist ? (patch) => ctx.persist(patch) : undefined);
   },
   describe: {
     tools: describeTools(QQWorld.describeToolSpecs(), TOOL_SUMMARIES),

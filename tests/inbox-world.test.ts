@@ -44,6 +44,43 @@ function fixture(t: TestContext, mode = 'active', patch = {}, packageDir = '') {
   return { world, events, call, deliver, wakes, config, fail: (v: boolean) => { fail = v; } };
 }
 
+test('私聊默认白名单，黑名单模式放行陌生私聊，屏蔽及暂停优先于分流和自动监听', async t => {
+  const f = fixture(t, 'passive', { pausedPrivates: [33333], privateBlacklist: '23456，44444', autoListenNewFriends: true });
+  const poke = (user_id: number) => ({ post_type: 'notice', notice_type: 'notify', sub_type: 'poke',
+    self_id: 10001, sender_id: user_id, target_id: 10001, user_id });
+  await f.deliver(poke(55555));
+  assert.equal(f.events.length, 0);
+  f.config.privateMode = 'blacklist';
+  f.config.allowPrivateRedirect = true;
+  for (const id of [23456, 33333, 44444, 10001]) {
+    assert.equal(f.world.canSendTo('private', id), false);
+    await f.deliver(poke(id));
+    await f.deliver({ post_type: 'notice', notice_type: 'friend_add', self_id: 10001, user_id: id });
+  }
+  assert.equal(f.events.length, 0);
+  assert.equal(f.world.isListened('group', 55555), false);
+  await f.deliver(poke(55555));
+  assert.equal(f.events[0].type, 'qq.poke');
+});
+
+test('新好友接入必须显式开启，仅接收本账号的 friend_add，持久化并只通知一次', async t => {
+  const f = fixture(t);
+  const saved: unknown[] = [];
+  f.world.persistConfig = (patch: unknown) => saved.push(patch);
+  const notice = { post_type: 'notice', notice_type: 'friend_add', self_id: 10001, user_id: 33333 };
+  await f.deliver(notice);
+  f.config.autoListenNewFriends = true;
+  await f.deliver({ ...notice, post_type: 'request', request_type: 'friend' });
+  await f.deliver({ ...notice, self_id: 22222 });
+  assert.equal(f.world.isListened('private', 33333), false);
+  f.world.handleEvent(notice);
+  assert.equal(f.world.isListened('private', 33333), true);
+  await f.deliver(notice);
+  assert.deepEqual(saved, [{ privates: '23456 33333' }]);
+  assert.deepEqual(f.events.map(e => e.type), ['qq.friend-added']);
+  assert.equal(f.events[0].opts.trigger, 'piggyback');
+});
+
 test('私聊戳 bot 全部直投，bot 回戳回显仍被丢弃', async t => {
   for (const mode of ['passive', 'hybrid', 'batch', 'active']) {
     const f = fixture(t, mode, { alwaysDirectPrivate: true });
@@ -525,8 +562,14 @@ test('群内成功发送后，冒泡按群跳过且不扣配额，冷却跨重�
   await f.world.sendTo(b, '发送失败测试');
   await speaker.tick();
   assert.deepEqual(f.events.filter(e => e.type === 'qq.proactive').map(e => e.senderKey), [b]);
+  assert.equal(speaker.status().dailyCount, 0);
+  assert.equal(speaker.anyFirstMessageSent(), false, '仅提醒时仍保留预热状态');
+  const reminder = f.events.find(e => e.type === 'qq.proactive');
+  f.world.onEventsSettled([reminder], 'delivered');
+  f.world.driver.callApi = async () => ({ message_id: 901 });
+  await f.world.sendTo(b, '已发送的主动话题');
   assert.equal(speaker.status().dailyCount, 1);
-  assert.equal(speaker.anyFirstMessageSent(), true, '首次发起后退出预热概率');
+  assert.equal(speaker.anyFirstMessageSent(), true, '首次成功发送后退出预热概率');
   f.config.proactive.minGapMin = 0;
   assert.ok(speaker.canSpeak({ address: a, kind: 'group' }));
   f.config.proactive.minGapMin = 30;
@@ -534,6 +577,63 @@ test('群内成功发送后，冒泡按群跳过且不扣配额，冷却跨重�
   speaker.now = () => stamp + 30 * 60_000;
   await speaker.tick();
   assert.equal(f.events.filter(e => e.type === 'qq.proactive').at(-1)?.senderKey, a);
+});
+
+test('主动提醒可跳过或丢弃，失败不扣配额，同会话实际发送多段只扣一次', async t => {
+  const f = fixture(t, 'passive', { proactive: { enabled: true, mode: 'group', warmupChance: 1, dailyQuota: 1,
+    prompt: '仅在有新话题时聊音乐', minGapMin: 0 }, groupSpeak: { enabled: false }, routine: { enabled: false }, sendIntervalMs: 0 });
+  const address = 'group:12345';
+  f.world.ensureConv('group', 12345);
+  f.world.initProactive();
+  const speaker = f.world.proactive;
+  speaker.stop();
+  let now = Date.now();
+  speaker.now = () => now;
+  const next = async () => {
+    now += 86400000;
+    const n = f.events.length;
+    await speaker.tick();
+    assert.equal(f.events.length, n + 1);
+    return f.events.at(-1);
+  };
+  const first = await next();
+  assert.match(first.text, /可以跳过/);
+  assert.match(first.text, /聊音乐/);
+  assert.match(first.text, /group:12345/);
+  f.world.onEventsSettled([first], 'discarded');
+  assert.equal(speaker.pending.size, 0);
+  const skip = await next();
+  f.world.onEventsSettled([skip], 'delivered');
+  f.world.onTurnEnded();
+  assert.equal(speaker.pending.size, 0);
+  assert.equal(speaker.states.get(address).unreplied, 0);
+  f.world.driver.callApi = async () => ({ message_id: 901 });
+  await f.world.sendTo(address, '普通消息');
+  assert.equal(speaker.status().dailyCount, 0);
+  f.config.proactive.allowSkip = false;
+  const event = await next();
+  assert.doesNotMatch(event.text, /可以跳过/);
+  f.world.onEventsSettled([event], 'delivered');
+  f.world.driver.callApi = async () => { throw new Error('fake failure'); };
+  await f.world.sendTo(address, '失败的发言');
+  assert.equal(speaker.status().dailyCount, 0);
+  f.world.driver.callApi = async () => ({ message_id: 902 });
+  await f.world.sendTo(address, '第一段。第二段。');
+  assert.equal(speaker.status().dailyCount, 1);
+  assert.equal(speaker.states.get(address).unreplied, 1);
+  assert.equal(speaker.pending.size, 0);
+});
+
+test('空间定时发帖可独立设置提示词和跳过，提醒本身不消耗发帖配额', async t => {
+  const f = fixture(t, 'passive', { qzone: { enabled: true, chancePerTick: 1, postPrompt: '挑一首最近听的歌' } });
+  f.world.initQzone();
+  await f.world.qzone.tick();
+  assert.match(f.events.at(-1).text, /挑一首最近听的歌/);
+  assert.match(f.events.at(-1).text, /可以跳过/);
+  f.config.qzone.allowSkip = false;
+  await f.world.qzone.tick();
+  assert.doesNotMatch(f.events.at(-1).text, /跳过/);
+  assert.equal(f.world.qzone.status().dailyCount, 0);
 });
 
 test('空间评论和自动回复保持安静；随机主动聊天定时器在主动模式下不启动', async (t) => {
@@ -1595,10 +1695,73 @@ test('识别 Cortico WAV 附件和内联音频，拒绝伪造、越界、错类�
   assert.deepEqual(f.calls.map(c => c.message[0].data.file), [1,2,3].map(i => 'base64://' + voiceWav(i).toString('base64')));
 });
 
+test('普通语音失败默认阻止原稿发送，明确选择后才回退文字', async t => {
+  const f = voiceFixture(t);
+  let status = 503;
+  const requests: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    requests.push(String(url));
+    if (init.method === 'GET') return new Response(null, { status });
+    return Response.json({ error: 'not an audio' });
+  });
+  const args = { text: '原始语音稿', voice: true };
+  for (const extra of [{ at: [23456] }, { reply_message_id: 22 }]) {
+    assert.equal((await f.send({ ...args, ...extra })).failed, true);
+  }
+  const blocked = await f.send(args);
+  assert.equal(blocked.failed, true);
+  assert.match(blocked.text, /未就绪.*重写/);
+  assert.equal(requests.length, 1);
+  status = 404;
+  assert.match((await f.send(args)).text, /合成失败/);
+  assert.equal(f.calls.length, 0);
+  f.world.config.voice.ttsFailure = 'text';
+  assert.match(await f.send(args), /回退文字/);
+  assert.deepEqual(f.calls[0].message, [{ type: 'text', data: { text: args.text } }]);
+  f.world.config.voice.enabled = false;
+  assert.equal((await f.send({ voice: true, text: '不应发送' })).failed, true);
+  assert.equal(f.calls.length, 1);
+});
+
+test('协议端明确拒绝语音时，只有启用回退才会尝试发文字', async t => {
+  const f = voiceFixture(t);
+  t.mock.method(globalThis, 'fetch', async (_, init) => init.method === 'GET'
+    ? new Response('{}') : new Response(voiceWav(1), { headers: { 'Content-Type': 'audio/wav' } }));
+  const types: string[] = [];
+  f.world.driver.callApi = async (_: string, params: any) => {
+    const type = params.message[0].type;
+    types.push(type);
+    if (type === 'record') throw new Error('[OneBot API 失败] action=send_msg retcode=100');
+    return { message_id: 755 };
+  };
+  const args = { text: '发给朋友', voice: true };
+  assert.equal((await f.send(args)).failed, true);
+  assert.deepEqual(types, ['record']);
+  f.config.voice.ttsFailure = 'text';
+  assert.match(await f.send(args), /协议端拒绝了语音.*回退文字/);
+  assert.deepEqual(types, ['record', 'record', 'text']);
+});
+
+test('语音发送结果不明时即使已选回退也不重复发送', async t => {
+  const f = voiceFixture(t, { ttsFailure: 'text' });
+  t.mock.method(globalThis, 'fetch', async (_, init) => init.method === 'GET'
+    ? new Response('{}') : new Response(voiceWav(1), { headers: { 'Content-Type': 'audio/wav' } }));
+  const types: string[] = [];
+  f.world.driver.callApi = async (_: string, params: any) => {
+    types.push(params.message[0].type);
+    throw new Error('timeout');
+  };
+  const res = await f.send({ text: '不要重发', voice: true });
+  assert.equal(res.failed, true);
+  assert.match(res.text, /未补发/);
+  assert.deepEqual(types, ['record']);
+});
+
 test('voiceEmotion 单次覆盖和逐句合成均保留全局参数，下一次语音恢复默认情绪', async t => {
   const f = voiceFixture(t);
   const requests: any[] = [];
   t.mock.method(globalThis, 'fetch', async (url, init) => {
+    if (init?.method === 'GET') return new Response('{}');
     requests.push({ url, ...JSON.parse(init.body) });
     return new Response(voiceWav(requests.length), {headers:{'Content-Type':'audio/wav'}});
   });

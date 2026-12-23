@@ -3,9 +3,10 @@
 // 设计：本模块**不再调用任何第二模型**（独立的 LLM 地址/密钥/模型）。
 // 主动说话 / 作息播报只负责「决定现在要不要说、对每个会话构造一句 nudge」，
 // 然后把 nudge 交给主模型生成并发送——由 world 通过 `host.pushEvent(..., origin:'internal')`
-// 触发一轮主模型回合，主模型输出（或主动调 qq_send）即送达该会话。
+// 触发一轮主模型回合，主模型显式调用 qq_send 才会送达该会话。
 // 这样主模型决定「说什么」，语气/分寸与正常对话一致，且不需要单独的模型配置。
 
+import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { Logger } from 'cortico/core/types.ts';
@@ -91,12 +92,13 @@ export interface ProactiveSpeakerOptions {
   getTargets: () => ProactiveTarget[];
   routine: RoutineConfig;
   selfName: string;
-  /** 由 world 注入：把"要主动说点什么"的请求交给主模型生成并发送。pending=true 时标记该会话为"本轮待回"，否则（如作息播报）由主模型自行调 qq_send。 */
-  requestSpeech: (target: ProactiveTarget, nudge: string, pending: boolean) => void;
+  /** 作息播报不使用主动聊天配额，省略 requestId。 */
+  requestSpeech: (target: ProactiveTarget, nudge: string, requestId?: string) => void;
 }
 
 interface State {
   lastSent: number;
+  lastPrompted?: number;
   lastGroupSpeechAt?: number;
   unreplied: number;
   firstMessageSent: boolean;
@@ -109,7 +111,8 @@ export class ProactiveSpeaker {
   private readonly getTargets: () => ProactiveTarget[];
   private readonly routine: RoutineConfig;
   private readonly selfName: string;
-  private readonly requestSpeech: (target: ProactiveTarget, nudge: string, pending: boolean) => void;
+  private readonly requestSpeech: ProactiveSpeakerOptions['requestSpeech'];
+  private readonly pending = new Map<string, { id: string; at: number; delivered: boolean }>();
 
   private readonly states = new Map<string, State>();
   private readonly recent: string[] = [];
@@ -212,18 +215,43 @@ export class ProactiveSpeaker {
 
   /** 构造交给主模型的"主动说话"提示（不再自己生成文本）。 */
   private buildNudge(t: ProactiveTarget, forced: boolean): string {
-    const who = this.cfg.withNickname ? `（你在和 ${this.label(t)} 说话）` : '';
-    const hint = forced ? '（这是被手动触发的主动说话，请务必说点有意思的。）' : '';
+    const decision = !forced && this.cfg.allowSkip
+      ? '先判断现在是否适合主动聊天。如果没有合适的话题，或者可能打扰对方，可以跳过，不调用发送工具。'
+      : '请主动说一两句。';
+    const style = this.cfg.prompt.trim() || '自然地关心对方、聊个小话题或分享当下心情，避免重复问候。';
+    const who = this.cfg.withNickname ? '可以用熟悉的称呼。' : '请用「你」，不用昵称。';
     const r = this.routine;
     const lazy = !!(r?.enabled && (inRange(r.lazyStart, r.lazyEnd) || inRange(r.sleepStart, r.sleepEnd)));
     const lazyNote = lazy ? '（当前是午休/睡眠时段，简短随意点就行。）' : '';
-    return (
-      `你现在决定主动向 ${this.label(t)} 说一句话（这是主动冒泡，不是回复）。` +
-      `${who}聊点自然轻松的：关心一下、抛个小话题、分享当下心情或碎碎念都行。` +
-      `一两句就够，别太长太正式，别客服腔，也别每条都问"在吗/吃了吗"。` +
-      `只聊你们真实对话里出现过的事；没什么可接的就泛泛关心/问候。绝不要编造没发生过的事件或细节。` +
-      `${hint}${lazyNote}`
-    );
+    return decision + '\n' + style + '\n' + who + lazyNote +
+      '不要编造经历。发送时请使用 qq_send，目标为 ' + t.address + '。';
+  }
+
+  /** 只为进入当前回合的提醒记账，作息播报、跳过和投递失败均不消耗配额。 */
+  settle(address: string, id: string, outcome: 'delivered' | 'discarded'): void {
+    const item = this.pending.get(address);
+    if (!item || item.id !== id) return;
+    if (outcome === 'discarded') this.pending.delete(address);
+    else item.delivered = true;
+  }
+
+  endTurn(): void {
+    for (const [address, item] of this.pending) {
+      if (item.delivered) this.pending.delete(address);
+    }
+  }
+
+  confirm(address: string): void {
+    if (!this.pending.get(address)?.delivered) return;
+    this.pending.delete(address);
+    this.isDayRolled();
+    const s = this.ensure(address);
+    s.lastSent = this.now();
+    s.unreplied += 1;
+    s.firstMessageSent = true;
+    this.dailyCount += 1;
+    this.pushRecent('[' + this.hhmm() + '] 主动→' + address);
+    this.save();
   }
 
   private canSpeak(t: ProactiveTarget): boolean {
@@ -234,9 +262,14 @@ export class ProactiveSpeaker {
     const cd = t.kind === 'group' ? this.cfg.groupCooldownSec : this.cfg.privateCooldownSec;
     if (t.kind === 'group' && this.cfg.minGapMin > 0 && s.lastGroupSpeechAt !== undefined
       && now - s.lastGroupSpeechAt < this.cfg.minGapMin * 60_000) return false;
-    if (now - s.lastSent < cd * 1000) return false;
+    if (now - Math.max(s.lastSent, s.lastPrompted ?? 0) < cd * 1000) return false;
+    // 旧宿主可能没有投递回调，避免永久占住配额。
+    for (const [address, item] of this.pending) {
+      if (!item.delivered && now - item.at >= 15 * 60_000) this.pending.delete(address);
+    }
+    if (this.pending.has(t.address)) return false;
     if (s.unreplied >= this.cfg.unrepliedThreshold) return false;
-    if (this.cfg.dailyQuota > 0 && this.dailyCount >= this.cfg.dailyQuota) return false;
+    if (this.cfg.dailyQuota > 0 && this.dailyCount + this.pending.size >= this.cfg.dailyQuota) return false;
     return true;
   }
 
@@ -304,15 +337,11 @@ export class ProactiveSpeaker {
       this.log.warn('目标不可用（缺名字/号码/地址），本轮跳过', { address: t.address, kind: t.kind });
       return false;
     }
-    const s = this.ensure(t.address);
-    s.lastSent = this.now();
-    s.unreplied += 1;
-    s.firstMessageSent = true;
-    this.dailyCount += 1;
-    this.pushRecent(`[${this.hhmm()}] 主动→${this.label(t)}`);
-    this.save();
-    const nudge = this.buildNudge(t, forced);
-    this.requestSpeech(t, nudge, true);
+    const at = this.now();
+    const id = randomUUID();
+    this.ensure(t.address).lastPrompted = at;
+    this.pending.set(t.address, { id, at, delivered: false });
+    this.requestSpeech(t, this.buildNudge(t, forced), id);
     this.log.info('已请求主模型主动发送', { address: t.address });
     return true;
   }
@@ -337,7 +366,7 @@ export class ProactiveSpeaker {
         `请用你自己的口吻、自然地说一句这种场景下的话（一两句，别太长别太正式，别客服腔，不要加"在吗"）。` +
         `每次可以换种说法，不要念固定套话。` +
         (fallback ? `（如果不知道说什么，可以说：「${fallback}」）` : '如果你觉得没什么好说的，也可以不发。');
-      this.requestSpeech(t, nudge, false);
+      this.requestSpeech(t, nudge);
     }
     this.log.info('作息时段切换播报', { from: prev, to: seg });
   }

@@ -236,6 +236,8 @@ export class QQWorld implements World {
   private stopped = false;
   private inboxReadOutput: Array<Parameters<WorldHost['pushEvent']>[0]> | null = null;
 
+  private readonly persistConfig?: (patch: { privates: string }) => void;
+
   constructor(
     config?: Partial<QQWorldConfig>,
     packageDir?: string,
@@ -246,7 +248,9 @@ export class QQWorld implements World {
      * 安全措施，且复制的正则曾踩过「NAME= 留空读到下一行」的坑（Cortico#268）。
      */
     secret?: (name: string) => string,
+    persistConfig?: (patch: { privates: string }) => void,
   ) {
+    this.persistConfig = persistConfig;
     this.config = normalizeConfig((config ?? {}) as QQConfigSection);
     this.sendEndsTurn = this.config.sendEndsTurn;
     this.packageDir = packageDir ?? '';
@@ -593,28 +597,28 @@ export class QQWorld implements World {
       routine: this.config.routine,
       selfName: this.resolveSelfRef(),
       // 事件驱动：把"要主动说点什么"的请求交给主模型生成并发送（不再用第二模型）。
-      requestSpeech: (t, nudge, pending) => {
+      requestSpeech: (t, nudge, requestId) => {
         const address = t.address;
-        this.host?.pushEvent({
+        if (!this.host || this.host.isPaused?.()) {
+          if (requestId) this.proactive?.settle(address, requestId, 'discarded');
+          return;
+        }
+        void this.host.pushEvent({
           type: 'qq.proactive',
           origin: 'internal',
           source: SOURCE,
           ts: eventTs(this.config.timezone),
           text: nudge,
           senderKey: address,
-          meta: { conv: address },
-        } as never);
-        if (pending) this.markPendingReply(address);
+          meta: { conv: address, proactiveId: requestId },
+        }).catch((err) => {
+          if (requestId) this.proactive?.settle(address, requestId, 'discarded');
+          this.log.warn('主动说话提醒投递失败', { address, err: String(err) });
+        });
       },
     });
     // 主动查收不再由随机闲聊调度器偷偷唤醒；显式工具调用和闹钟仍可使用。
     if (this.config.receiveMode !== 'active') this.proactive.start();
-  }
-
-  /** 标记某会话为"本轮待主模型回"：回合结束若主模型只输出了文本没调 qq_send，则自动发到该会话。 */
-  private markPendingReply(address: string): void {
-    if (this.host?.isPaused?.()) return;
-    this._pendingReplyConvs.add(address);
   }
 
   /** 按 mode 过滤出可主动说话的监听会话；补 name/qq 并过滤掉号码缺失（address 不带有效数字）的会话。 */
@@ -731,7 +735,7 @@ export class QQWorld implements World {
   }
 
   /**
-   * 主动说话现改为事件驱动（见 ProactiveSpeaker.requestSpeech + markPendingReply）：
+   * 主动说话现改为事件驱动（见 ProactiveSpeaker.requestSpeech）：
    * 调度器只决定"现在要不要说、对每个会话构造一句 nudge"，把 nudge 交给主模型生成并发送，
    * 不再维护独立的系统提示词。记忆/人称/时间感由主模型自身上下文（Persona + 记忆）提供。
    */
@@ -1008,10 +1012,14 @@ export class QQWorld implements World {
   }
 
   onEventsSettled(events: readonly EventEnvelope[], outcome: 'delivered' | 'discarded'): void {
-    if (outcome !== 'delivered' || this.config.receiveMode !== 'batch') return;
     for (const event of events) {
       const address = event.senderKey;
-      if (event.source !== SOURCE || event.type !== 'qq.message' || !address?.startsWith('group:')) continue;
+      if (event.source !== SOURCE || !address) continue;
+      if (event.type === 'qq.proactive' && typeof event.meta?.proactiveId === 'string') {
+        this.proactive?.settle(address, event.meta.proactiveId, outcome);
+      }
+      if (outcome !== 'delivered' || this.config.receiveMode !== 'batch'
+        || event.type !== 'qq.message' || !address.startsWith('group:')) continue;
       if (event.meta?.receiveKind === 'batch') {
         this.batchReplyGroups.set(address, Number(event.meta.selfId) || this.identity?.selfId || 0);
       } else if (event.meta?.receiveKind === 'wake') {
@@ -1022,6 +1030,7 @@ export class QQWorld implements World {
 
   /** 一轮自然收束：未确认的草稿只在本轮内有效（对齐内置 qq 的 onTurnEnded 作废草稿）。 */
   onTurnEnded(): void {
+    this.proactive?.endTurn();
     this.batchReplyGroups.clear();
     this.pendingSends.clear();
     // 重置本轮输出采样缓冲：是否发送由模型显式调 qq_send 决定，不调工具就不发，
@@ -1427,8 +1436,34 @@ export class QQWorld implements World {
   }
 
   // ---- 事件处理 ----
+  private addNewFriend(ev: OneBotMessage): void {
+    const id = Number(ev.user_id);
+    if (!this.config.autoListenNewFriends || ev.group_id || !this.isPrivateAllowed(id)
+      || id === Number(ev.self_id) || (ev.self_id && this.identity && Number(ev.self_id) !== this.identity.selfId)) return;
+    const current = toIds(this.config.privates);
+    if (current.includes(id)) return;
+    const privates = [...current, id].join(' ');
+    // 同步更新，避免紧接着到达的第一条私聊被旧名单过滤。
+    this.config.privates = privates;
+    try { this.persistConfig?.({ privates }); }
+    catch (e) { this.log.warn('新好友已在本次运行中加入监听，写入配置失败', { err: String(e) }); }
+    const { address } = this.ensureConv('private', id);
+    this.enqueue(async () => {
+      if (this.stopped || !this.host || !this.inboxAllowed(address, Number(ev.self_id))) return;
+      await this.host.pushEvent({
+        type: 'qq.friend-added', source: SOURCE, origin: 'external', senderKey: address,
+        ts: eventTs(this.config.timezone), text: '新好友 QQ ' + id + ' 已加入私聊监听目录。',
+        meta: { conv: address, userId: id },
+      }, this.config.receiveMode === 'active' ? { trigger: 'piggyback' } : undefined);
+    });
+  }
+
   private handleEvent(ev: OneBotMessage): void {
     if (!this.host || this.stopped) return;
+    if (ev.post_type === 'notice' && ev.notice_type === 'friend_add') {
+      this.addNewFriend(ev);
+      return;
+    }
     if (ev.post_type === 'meta_event') return;
     if (ev.group_id && !this.isListened('group', Number(ev.group_id))
       && toIds(this.config.mentionOnlyGroups).includes(Number(ev.group_id))
@@ -1579,13 +1614,18 @@ export class QQWorld implements World {
     });
   }
 
+  private isPrivateAllowed(id: number): boolean {
+    return Number.isSafeInteger(id) && id > 0 && id !== this.identity?.selfId
+      && !toIds(this.config.privateBlacklist).includes(id) && !toIds(this.config.pausedPrivates).includes(id);
+  }
+
   private isListened(kind: 'group' | 'private', id: number): boolean {
     if (kind === 'group') {
       // 群监听为白名单模式：只有在 groups 里显式配置的群才监听；
-      // 不配置（空）则不监听任何群，与私聊监听行为一致。
+      // 不配置（空）则不监听任何群，不受私聊模式影响。
       return toIds(this.config.groups).includes(id) && !toIds(this.config.pausedGroups).includes(id);
     }
-    return toIds(this.config.privates).includes(id) && !toIds(this.config.pausedPrivates).includes(id);
+    return this.isPrivateAllowed(id) && (this.config.privateMode === 'blacklist' || toIds(this.config.privates).includes(id));
   }
 
   /** 正文/附件随工具回执返回，事件只归档，不进入唤醒队列。 */
@@ -2666,6 +2706,7 @@ export class QQWorld implements World {
 
   /** 只在 OneBot 确认发送后处理接管，再记录可用的 message_id。 */
   private rememberSentMessage(address: string, response: unknown, ids?: string[], segments?: OneBotSegment[]): void {
+    this.proactive?.confirm(address);
     const account = this.batchReplyGroups.get(address);
     if (account !== undefined) {
       this.batchReplyGroups.delete(address);
@@ -2916,7 +2957,7 @@ export class QQWorld implements World {
   }
 
   private canSendTo(kind: 'group' | 'private', id: number): boolean {
-    return this.isListened(kind, id) || (kind === 'private' && !!this.config.allowPrivateRedirect && !toIds(this.config.pausedPrivates).includes(id));
+    return this.isListened(kind, id) || (kind === 'private' && !!this.config.allowPrivateRedirect && this.isPrivateAllowed(id));
   }
 
   private sendTo(address: string, text: string, replyMessageId?: number, atQQs?: number[], voice?: VoiceRequest): Promise<string> {
@@ -2925,11 +2966,14 @@ export class QQWorld implements World {
 
   private async sendReply(address: string, text: string, replyMessageId?: number, atQQs?: number[], voice?: VoiceRequest): Promise<string> {
     if (!this.driver) return QQWorld.SEND_FAILED + '未连接到 NapCat。';
+    if (address.startsWith('private:') && !this.canSendTo('private', Number(address.slice(8)))) {
+      return QQWorld.SEND_BLOCKED + '私聊未获允许。';
+    }
     const v = this.config.voice;
     const driver = this.driver;
     const account = this.identity?.selfId;
-    if (voice?.file || voice?.emotion) {
-      if (!v.enabled || !v.tts) return QQWorld.SEND_BLOCKED + '请先开启语音和「允许主模型发语音」。';
+    if (voice) {
+      if (!v.enabled || !v.tts) return QQWorld.SEND_BLOCKED + '语音未开启，未发送。请按文字规则重写并用 voice=false 发送。';
       if (voice.emotion && !['local', 'custom'].includes(v.provider)) {
         return QQWorld.SEND_BLOCKED + 'voiceEmotion 需要支持 emotion 的 local 或 custom 服务。';
       }
@@ -2985,7 +3029,8 @@ export class QQWorld implements World {
     const id = Number(idStr);
     const paramsBase: Record<string, unknown> =
       kind === 'group' ? { message_type: 'group', group_id: id } : { message_type: 'private', user_id: id };
-    const wantVoice = v.enabled && v.tts && !!voice && !audio;
+    const wantVoice = !!voice && !audio;
+    let fallback = '';
     const voiceText = poolSticker.file ? dropStickerSentinel(text) : text;
     if (voice?.emotion) {
       const emotions = typeof voice.emotion === 'string' ? [voice.emotion] : voice.emotion;
@@ -3004,29 +3049,38 @@ export class QQWorld implements World {
         records.push(rec);
       }
     } else if (wantVoice) {
-      const rec = await synthesizeVoice(voiceText, address, this.driver, this.voiceRuntime(), this.log);
+      const cfg = this.voiceRuntime();
+      // VoxCPM 在 synthesize 内检查 /health，避免重复探活。
+      const ready = cfg.provider === 'voxcpm' || await voiceReady(cfg, this.log);
+      const rec = ready ? await synthesizeVoice(voiceText, address, driver, cfg, this.log) : null;
+      if (this.stopped || voice.signal?.aborted || driver !== this.driver || account !== this.identity?.selfId
+        || this.host?.isPaused?.() || !this.config.voice.enabled || !this.config.voice.tts
+        || !this.canSendTo(kind === 'group' ? 'group' : 'private', id)) {
+        return QQWorld.SEND_BLOCKED + '语音发送条件已变化，本条未发送。';
+      }
+      let reason = ready ? '语音合成失败' : '语音服务未就绪';
       if (rec) {
-        // QQ/NapCat 对「引用/@ + 语音」组合段的群聊渲染不稳定：手机端可能只显示
-        // 引用头和空白气泡。语音必须单独作为 record 消息发送；引用/@ 仍由文字消息
-        // 路径处理，避免把这三类段拼进同一个 send_msg。
+        // OneBot 的语音段单独发送。工具入口已拒绝不能保留的引用及 @。
         const segs: Array<Record<string, unknown>> = [rec as unknown as Record<string, unknown>];
         try {
-          const r: any = await this.driver.callApi('send_msg', { ...paramsBase, message: segs });
+          const r = await driver.callApi('send_msg', { ...paramsBase, message: segs });
           this.rememberSentMessage(address, r);
           this.recordGroupSpeak(address);
           this.recordAntiLoop(address);
           this.dedupSends.set(address, { norm, ts: Date.now() });
           return `已向 ${this.convLabel(address)} 发送语音 1 段。`;
         } catch (e) {
-          this.log.warn('语音发送失败，回退文字', {
-            err: String(e),
-            address,
-            segs: segs.map((s) => ({ t: (s as { type?: unknown }).type, id: (s.data as { id?: unknown })?.id, hasFile: !!(s.data as { file?: unknown })?.file })),
-          });
+          if (!(e instanceof Error) || !e.message.startsWith('[OneBot API 失败] action=send_msg ')) {
+            return QQWorld.SEND_BLOCKED + '语音是否送达尚未确认，未补发文字。请先核对聊天记录，避免重复发送。';
+          }
+          reason = '协议端拒绝了语音';
         }
-      } else {
-        this.log.warn('TTS 合成失败，回退文字发送');
       }
+      if (this.config.voice.ttsFailure !== 'text') {
+        return QQWorld.SEND_BLOCKED + reason + '，未发送。请按文字规则重写并用 voice=false 发送。';
+      }
+      fallback = reason + '，已按设置回退文字。';
+      this.log.warn(reason + '，准备按设置回退文字', { address });
     }
 
     const missing: string[] = [];
@@ -3070,6 +3124,7 @@ export class QQWorld implements World {
       atPosition: this.config.atPosition,
       sentencesPerMessage: this.config.sentencesPerMessage,
       maxBytes: this.config.maxMessageBytes,
+      commaMinChars: this.config.splitByComma ? this.config.splitCommaMinChars : 0,
       minSentenceChars: this.config.splitMinSentenceChars,
       noSplitChars: this.config.splitNoSplitChars,
       forwardChars: records.length ? 0 : this.config.splitForwardChars,
@@ -3084,6 +3139,7 @@ export class QQWorld implements World {
     }
     // 超长回复改成「一张合并转发卡片」：内容都是本 bot 自己写的，node 身份就是 bot 自己。
     if (plan.mode === 'forward' && plan.nodes.length) {
+      if (kind === 'private' && !this.canSendTo('private', id)) return QQWorld.SEND_BLOCKED + '私聊已被暂停或屏蔽。';
       if (replyMessageId != null) plan.nodes[0].data.content.unshift({ type: 'reply', data: { id: String(replyMessageId) } });
       if (separateSticker && poolSticker.file) {
         for (const n of plan.nodes) scrubStickerPoolSentinels([n.data.content]);
@@ -3105,6 +3161,7 @@ export class QQWorld implements World {
       const params: Record<string, unknown> = { messages: nodes };
       if (kind === 'group') params.group_id = id;
       else params.user_id = id;
+      if (kind === 'private' && !this.canSendTo('private', id)) return QQWorld.SEND_BLOCKED + '私聊已被暂停或屏蔽，未发出正文。';
       if (this.checkGroupSpeak(address)) return QQWorld.SEND_BLOCKED + `${stickerSent ? '表情已发送；' : ''}群聊发言频率已达上限，正文尚未发送。`;
       try {
         const r: any = await this.driver.callApi('send_forward_msg', params);
@@ -3113,7 +3170,7 @@ export class QQWorld implements World {
         this.rememberSentMessage(address, r);
         this.dedupSends.set(address, { norm, ts: Date.now() });
         this.log.info('超长回复改用合并转发', { address, chars: plan.chars, nodes: nodes.length });
-        return (stickerFailed ? QQWorld.SEND_FAILED + '表情图片未发送；' : '') + `已向 ${this.convLabel(address)} 用「合并转发」发出 ${nodes.length} 段（整段 ${plan.chars} 字，超过 ${this.config.splitForwardChars} 字的转发阈值）。`;
+        return (stickerFailed ? QQWorld.SEND_FAILED + '表情图片未发送；' : '') + fallback + `已向 ${this.convLabel(address)} 用「合并转发」发出 ${nodes.length} 段（整段 ${plan.chars} 字，超过 ${this.config.splitForwardChars} 字的转发阈值）。`;
       } catch (e) {
         // 协议端不支持 send_forward_msg：回退成常规逐条发送，内容一个字都不丢。
         this.log.warn('合并转发失败，回退普通分段发送', { address, chars: plan.chars, err: String(e) });
@@ -3168,6 +3225,10 @@ export class QQWorld implements World {
     const ids: string[] = [];
     for (let i = 0; i < payloads.length; i++) {
       const valid = payloads[i];
+      if (kind === 'private' && !this.canSendTo('private', id)) {
+        limited = true;
+        break;
+      }
       if (records.length && (voice?.signal?.aborted || driver !== this.driver || account !== this.identity?.selfId || this.stopped
         || this.host?.isPaused?.() || !this.config.voice.enabled || !this.config.voice.tts
         || !this.canSendTo(kind === 'group' ? 'group' : 'private', id))) {
@@ -3209,6 +3270,7 @@ export class QQWorld implements World {
     }
     const tail = ids.length ? `（message_id: ${ids.join(', ')}，可用 #编号 引用回复）` : '';
     if (limited) {
+      if (kind === 'private' && !this.canSendTo('private', id)) return QQWorld.SEND_BLOCKED + `私聊监听规则已变，已发出 ${ok}/${payloads.length} 段。${tail}`;
       if (records.length) return QQWorld.SEND_BLOCKED + `发送条件变化或群聊限速，已发出 ${ok}/${payloads.length} 段。${tail}`;
       if (total === 0) return QQWorld.SEND_BLOCKED + '群聊发言频率已达上限，本次消息未发送。';
       const result = `向 ${this.convLabel(address)} 成功发送 ${ok}/${total} 段；达到群聊限速后，剩余 ${payloads.length - total} 段未发送。${tail}`;
@@ -3222,7 +3284,7 @@ export class QQWorld implements World {
       return QQWorld.SEND_FAILED + `已向 ${this.convLabel(address)} 发送 ${ok}/${total} 段（有 ${total - ok} 段未获协议端确认${failedImages ? `，其中 ${failedImages} 段是图片` : ''}，详见发送失败日志）。${tail}`;
     }
     if (records.length) return `已向 ${this.convLabel(address)} 发送语音 ${records.length} 段，另发消息 ${ok - records.length} 段。${tail}`;
-    return `已向 ${this.convLabel(address)} 发送 ${ok}/${total} 段。${tail}`;
+    return fallback + `已向 ${this.convLabel(address)} 发送 ${ok}/${total} 段。${tail}`;
   }
 
   /** 本条消息发完后应等待多久（ms）：固定间隔，或按本条字数线性增长（模拟真人节奏）。 */
@@ -3597,7 +3659,7 @@ export class QQWorld implements World {
         properties: {
           to: { type: 'string', description: '目标会话，取 meta.conv 或 meta.senderPrivate。' },
           text: { type: 'string', description: '正文，可用 #编号 引用。发送 voiceFile 时可省略，填写则另发文字。' },
-          voice: { type: 'boolean', description: '对方要求语音、朗读或语境需要时设 true。' },
+          voice: { type: 'boolean', description: '设 true 合成语音。单独语音不能带 @ 或引用，需另发文字。' },
           voiceFile: { type: 'string', description: '直接发 WAV 语音条。填预制语音目录中的文件名或已有 log:/mem: 音频句柄。不要编造。' },
           voiceEmotion: {
             description: '支持 emotion 的 local/custom 服务。填整段情绪名，或按句号、问号、叹号、分号、省略号或换行分句后逐句给情绪名。与 voiceFile 互斥。',
@@ -3637,7 +3699,7 @@ export class QQWorld implements World {
         }
         const atRaw = Array.isArray(args.at) ? args.at.map((x: unknown) => String(x)) : [];
         const rid = this.resolveReplyMessageId(text, args.reply_message_id != null ? Number(args.reply_message_id) : undefined);
-        if ((voice?.emotion || (file && !text)) && (atRaw.length || rid != null)) {
+        if (voice && !(file && text) && (atRaw.length || rid != null)) {
           return { failed: true, text: '单独语音不能附带引用或 @，请另发文字或为 voiceFile 添加说明文字。' };
         }
         let atQQs: number[] = [];
@@ -3656,7 +3718,7 @@ export class QQWorld implements World {
         // 直接发送（去掉强制草稿门：LLM 起草后常常不调 qq_confirm_send，导致消息发不出去）
         let res = await this.sendTo(address, text, rid, atQQs, voice);
         // 若因 NapCat 断连/图片失败导致发送失败，等待重连后重试一次（最多约 5s）。
-        if (!file && emotion == null && res.startsWith(QQWorld.SEND_FAILED) && this.driver && !(this.driver as unknown as { connected?: boolean }).connected) {
+        if (!voice && res.startsWith(QQWorld.SEND_FAILED) && this.driver && !(this.driver as unknown as { connected?: boolean }).connected) {
           this.log.warn('qq_send 发送失败且 NapCat 未连，等待重连后重试', { address });
           let waited = 0;
           while (waited < 5000) {
@@ -3678,7 +3740,7 @@ export class QQWorld implements World {
           ctx?.queueExternalEvents?.(drained);
         }
         if (res.startsWith(QQWorld.SEND_BLOCKED)) {
-          if (file || emotion != null) return { failed: true, text: res.slice(QQWorld.SEND_BLOCKED.length) };
+          if (voice) return { failed: true, text: res.slice(QQWorld.SEND_BLOCKED.length) };
           return `未能发送（编号 ${id}）到 ${this.convLabel(address)}：${res.slice(QQWorld.SEND_BLOCKED.length)}\n${rid !== undefined ? `（引用回复 #${rid} 未发出）\n` : ''}`;
         }
         if (res.startsWith(QQWorld.SEND_FAILED)) {
@@ -4813,12 +4875,12 @@ export class QQWorld implements World {
 
   private async getVoiceState(): Promise<unknown> {
     const v = this.config.voice || {};
-    let ttsReady = 'unknown';
-    try {
-      const r = await fetch((v.voxcpmUrl || 'http://127.0.0.1:8765') + '/health', { signal: AbortSignal.timeout(3000) });
-      ttsReady = r.ok ? 'ready' : 'error';
-    } catch {
-      ttsReady = 'offline';
+    let ttsReady = 'disabled';
+    if (v.enabled && v.tts) {
+      try {
+        const ok = await voiceReady(this.voiceRuntime(), this.log);
+        ttsReady = ok ? (['local', 'voxcpm'].includes(v.provider) ? 'ready' : 'configured') : 'offline';
+      } catch { ttsReady = 'offline'; }
     }
     return {
       enabled: !!v.enabled,
@@ -4940,6 +5002,9 @@ export class QQWorld implements World {
         selfId: this.identity?.selfId ?? null,
         mode: this.config.mode,
         groups,
+        privateMode: this.config.privateMode,
+        privateBlacklist: toIds(this.config.privateBlacklist),
+        autoListenNewFriends: this.config.autoListenNewFriends,
         mentionGroups,
         friends,
       };
@@ -5006,7 +5071,8 @@ export class QQWorld implements World {
       : '话题防死循环未开启。';
     const voice = this.config.voice;
     const voiceLine = voice?.enabled && voice?.tts
-      ? '需要语音时调 qq_send，用 voice=true 朗读 text，普通回复省略。已有 WAV 可用 voiceFile 发文件名或音频附件句柄，无需重新合成，附带的 text 会另发。你发出的语音属于自己的消息。'
+      ? '需要语音时调 qq_send，用 voice=true 朗读 text，普通回复省略。纯语音不能带 @ 或引用，需另发文字。已有 WAV 可用 voiceFile 发文件名或音频附件句柄，无需重新合成，附带的 text 会另发。你发出的语音属于自己的消息。'
+        + (voice.ttsFailure === 'text' ? '普通语音合成失败会把原稿作为文字发出。' : '合成失败不会发出原稿，请按文字规则重写。')
         + (['local', 'custom'].includes(voice.provider) ? '服务支持时用 voiceEmotion 指定已知情绪名，或按句给情绪数组。' : '')
       : '语音能力未开启（开启后对方要求语音时你会以语音消息回复）。';
     const pool = this.getStickerPool();

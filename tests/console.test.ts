@@ -68,6 +68,13 @@ test('四个面板用 Cortico 控件完成设置、诊断和事件查看', async
   select('button','隐藏').click();
   assert.equal(root.querySelector('code'), null);
   assert.equal(root.querySelector('input[type=password]').value, 'test-token');
+  const rules = select('summary','私聊监听规则').closest('details')!;
+  change(rules.querySelector('select'), 'blacklist');
+  rules.querySelector('input:not([type=checkbox])').value = '777，888 777';
+  rules.querySelector('input[type=checkbox]').click();
+  select('button','保存私聊规则').click(); await settle();
+  assert.deepEqual(writes.at(-1).patch, { 'worlds.qqbot.privateMode': 'blacklist',
+    'worlds.qqbot.privateBlacklist': '777 888', 'worlds.qqbot.autoListenNewFriends': true });
   const bulk = select('summary','批量编辑监听名单').closest('details')!;
   const [groups,privates] = bulk.querySelectorAll('textarea');
   groups.value = '123，666';
@@ -107,7 +114,17 @@ test('四个面板用 Cortico 控件完成设置、诊断和事件查看', async
   assert.deepEqual(writes.at(-1).patch, {'worlds.qqbot.timezone':'Asia/Kathmandu'});
 
   await mount('sense');
+  for (const [name, title, field] of [
+    ['自动拆句', '无句末标点时按逗号分句', '逗号分句起始字数'],
+    ['主动说话', '允许跳过主动聊天', '主动聊天提示词'],
+    ['QQ空间', '允许跳过发说说', '发说说提示词'],
+  ]) {
+    select('button', name).click(); await settle();
+    assert.ok(root.textContent.includes(title), title);
+    assert.ok(root.textContent.includes(field), field);
+  }
   select('button','语音收发').click(); await settle();
+  assert.match(root.textContent, /语音发送失败时/);
   assert.match(root.textContent, /预制语音目录/);
   const download = select('button','下载/校验 ASR 模型');
   assert.equal(download.closest('[hidden]'), null);

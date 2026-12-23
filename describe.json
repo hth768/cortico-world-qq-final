@@ -96,7 +96,7 @@
           },
           "voice": {
             "type": "boolean",
-            "description": "对方要求语音、朗读或语境需要时设 true。"
+            "description": "设 true 合成语音。单独语音不能带 @ 或引用，需另发文字。"
           },
           "voiceFile": {
             "type": "string",
@@ -958,6 +958,13 @@
       "description": {
         "zh": "收到一条合并转发消息。",
         "en": "A merged-forward message arrived."
+      }
+    },
+    {
+      "type": "qq.friend-added",
+      "description": {
+        "zh": "新好友已加入私聊监听目录。",
+        "en": "A new friend has joined the private conversation roster."
       }
     },
     {

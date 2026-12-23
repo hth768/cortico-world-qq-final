@@ -3,6 +3,23 @@ import test from 'node:test';
 import { planReply, countChars } from '../src/normalize.ts';
 import { markStickerPoolTag, dropStickerSentinel } from '../src/sticker-tag.ts';
 
+test('逗号分句只在足够长且无其他分句标记时生效，保护链接、数字和长消息规则', () => {
+  const plan = (text: string, patch = {}) => planReply([{ type: 'text', data: { text } }], {
+    splitBySentence: true, sentencesPerMessage: 1, maxBytes: 1500, commaMinChars: 20, ...patch,
+  });
+  const text = '一二三四五六七八九十，十个字后还有十个字呢';
+  assert.equal(plan(text).groups.length, 2);
+  assert.equal(plan(text.slice(0, -1)).groups.length, 1);
+  for (const patch of [{ commaMinChars: 0 }, { splitBySentence: false }, { noSplitChars: 20 },
+    { minSentenceChars: 11 }, { sentencesPerMessage: 2 }]) assert.equal(plan(text, patch).groups.length, 1);
+  assert.equal(plan(text, { forwardChars: 20 }).mode, 'forward');
+  assert.equal(plan(text + '。').groups.length, 1);
+  assert.equal(plan(text + '\n第三部分').groups.length, 2);
+  const url = 'https://example.com/a,b';
+  const groups = plan('合计 1,234,567 元,请参考 ' + url + '，最后一部分').groups;
+  assert.deepEqual(groups.map(g => g[0].data.text), ['合计 1,234,567 元,', '请参考 ' + url + '，', '最后一部分']);
+});
+
 test('连续标记补一次逗号；转义字面标记保持原文；不干扰编号表情',()=>{
   assert.equal(dropStickerSentinel(markStickerPoolTag('好耶[表情][表情:开心]出发吧').text),'好耶，出发吧');
   assert.equal(markStickerPoolTag('展示\\[表情:开心]').count,0);

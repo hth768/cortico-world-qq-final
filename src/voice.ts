@@ -103,7 +103,7 @@ export interface VoiceProvider {
   id: string;
   /** 收：把一条 record 段转成文字；返回 null 表示无可用文字（调用方回退音频 blob 或文字）。 */
   transcribe(ctx: VoiceTranscribeCtx): Promise<string | null>;
-  /** 发：把文字合成语音 record 段；返回 null 表示合成失败（调用方回退文字）。 */
+  /** 发：把文字合成语音 record 段；返回 null 表示合成失败（由调用方决定是否回退）。 */
   synthesize(ctx: VoiceSynthCtx): Promise<RecordSeg | null>;
   /** 依赖自检：返回该供应商是否可用（可选；缺省视为可用）。 */
   checkDeps?(cfg: RuntimeVoiceCfg, log: VoiceLog): boolean;
@@ -157,7 +157,7 @@ const nativeProvider: VoiceProvider = {
       const file = r?.file ?? r?.data?.file ?? (typeof r === 'string' ? r : null);
       if (file) return { type: 'record', data: { file: String(file) } };
     } catch (e) {
-      log.warn('[voice] tts 失败，回退文字', String(e));
+      log.warn('[voice] tts 失败', String(e));
     }
     return null;
   },
@@ -266,7 +266,9 @@ async function openAiSynthesize(
       signal: AbortSignal.timeout(cfg.voiceTimeout),
     });
     if (!resp.ok) throw new Error(`TTS HTTP ${resp.status}`);
+    if (/^(application\/.*json|text\/)/i.test(resp.headers.get('content-type') ?? '')) throw new Error('语音接口未返回音频');
     const audio = Buffer.from(await resp.arrayBuffer());
+    if (!audio.length) throw new Error('语音接口返回空音频');
     // 以 base64 内嵌，避免依赖 NapCat 读取本机临时目录（本地绝对路径常被拒收导致「API failed」）。
     return { type: 'record', data: { file: `base64://${audio.toString('base64')}` } };
   } catch (e) {
@@ -338,12 +340,23 @@ registerVoiceProvider({
  * ------------------------------------------------------------------ */
 const localProvider: VoiceProvider = {
   id: 'local',
+  async checkReady(cfg) {
+    if (!cfg.voiceBaseUrl.trim()) return false;
+    try {
+      const response = await fetch(cfg.voiceBaseUrl.replace(/\/+$/, '') + '/models', {
+        method: 'GET', signal: AbortSignal.timeout(1500), redirect: 'manual',
+      });
+      await response.body?.cancel();
+      // 只提供 /audio/speech 的服务可能对 /models 返回 404 或 405。合成请求仍负责最终判断。
+      return response.status !== 503;
+    } catch { return false; }
+  },
   // ASR 已统一到顶层 asr.* 共享引擎（侧车 /asr）；local 供应商仅做 TTS（免 Key 本地模型）。收语音回退到 OneBot 原生 translate_record。
   transcribe: (ctx) => nativeProvider.transcribe(ctx),
   synthesize: (ctx) => openAiSynthesize(ctx, { requireKey: false, extra: ctx.cfg.voiceExtraTts }),
   checkDeps(cfg: RuntimeVoiceCfg, log: VoiceLog): boolean {
     if (!cfg.voiceBaseUrl) {
-      log.warn('[voice] local 供应商需配置「语音模型网址」（本地服务地址，如 http://localhost:8000/v1），否则回退文字');
+      log.warn('[voice] local 供应商需配置「语音模型网址」（本地服务地址，如 http://localhost:8000/v1），否则无法合成语音');
       return false;
     }
     return true;
@@ -381,12 +394,12 @@ async function voxcpmSynthesize(ctx: VoiceSynthCtx): Promise<RecordSeg | null> {
   const { cfg, text, log } = ctx;
   const base = (cfg.voxcpmUrl || '').trim().replace(/\/+$/, '');
   if (!base) {
-    log.warn('[voice] voxcpm 供应商未配置「VoxCPM 服务地址(voxcpmUrl)」，回退文字');
+    log.warn('[voice] voxcpm 供应商未配置「VoxCPM 服务地址(voxcpmUrl)」');
     return null;
   }
-  // 轻量探活：未就绪（如刚启动还在加载模型）直接回退文字，不阻塞消息。
+  // 轻量探活：未就绪（如刚启动还在加载模型）返回失败，不阻塞消息。
   if (!(await voxcpmReady(base, 4000))) {
-    log.warn('[voice] VoxCPM 服务未就绪（/health 非 ready），回退文字');
+    log.warn('[voice] VoxCPM 服务未就绪（/health 非 ready）');
     return null;
   }
   const payload: Record<string, unknown> = {
@@ -404,16 +417,16 @@ async function voxcpmSynthesize(ctx: VoiceSynthCtx): Promise<RecordSeg | null> {
       signal: AbortSignal.timeout(cfg.voiceTimeout),
     });
     if (!resp.ok) {
-      // 400=文本空；500=合成出错；503=仍未就绪。均回退文字，不阻塞。
-      log.warn(`[voice] VoxCPM /tts 返回 ${resp.status}，回退文字`);
+      // 400=文本空；500=合成出错；503=仍未就绪。均返回失败，不阻塞。
+      log.warn(`[voice] VoxCPM /tts 返回 ${resp.status}`);
       return null;
     }
     const audio = Buffer.from(await resp.arrayBuffer());
-    if (!audio.length) { log.warn('[voice] VoxCPM 返回空音频，回退文字'); return null; }
+    if (!audio.length) { log.warn('[voice] VoxCPM 返回空音频'); return null; }
     // 以 base64 内嵌，避免依赖 NapCat 读取本机临时目录（本地绝对路径常被拒收导致「API failed」）。
     return { type: 'record', data: { file: `base64://${audio.toString('base64')}` } };
   } catch (e) {
-    log.warn('[voice] VoxCPM TTS 请求失败，回退文字', String(e));
+    log.warn('[voice] VoxCPM TTS 请求失败', String(e));
     return null;
   }
 }
@@ -425,7 +438,7 @@ const voxcpmProvider: VoiceProvider = {
   synthesize: voxcpmSynthesize,
   checkDeps(cfg: RuntimeVoiceCfg, log: VoiceLog): boolean {
     if (!cfg.voxcpmUrl || !cfg.voxcpmUrl.trim()) {
-      log.warn('[voice] voxcpm 供应商需配置「VoxCPM 服务地址(voxcpmUrl)」（如 http://127.0.0.1:8765），否则回退文字');
+      log.warn('[voice] voxcpm 供应商需配置「VoxCPM 服务地址(voxcpmUrl)」（如 http://127.0.0.1:8765），否则无法合成语音');
       return false;
     }
     return true;
@@ -656,7 +669,7 @@ export async function transcribeRecord(
   return getVoiceProvider(cfg.provider, log).transcribe({ seg, messageId, driver, cfg, log });
 }
 
-/** 发：把文字合成语音 record 段。返回 null 表示合成失败（调用方回退文字）。 */
+/** 发：把文字合成语音 record 段。返回 null 表示合成失败（由调用方决定是否回退）。 */
 /**
  * 送进 TTS 之前，把「念出来很奇怪」的装饰去掉。
  *

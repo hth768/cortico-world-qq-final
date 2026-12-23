@@ -12,6 +12,14 @@ test('normalizeConfig 补全缺省值且保持对象引用身份（x-hot 生效�
   assert.equal(out, raw);
   assert.deepEqual(out.groups, []);
   assert.deepEqual(out.privates, []);
+  assert.equal(out.privateMode, 'whitelist');
+  assert.deepEqual(out.privateBlacklist, []);
+  assert.equal(out.autoListenNewFriends, false);
+  assert.equal(out.splitByComma, false);
+  assert.equal(out.splitCommaMinChars, 20);
+  assert.equal(out.voice.ttsFailure, 'stop');
+  assert.equal(out.proactive.allowSkip, true);
+  assert.equal(out.qzone.allowSkip, true);
   assert.equal(out.sentencesPerMessage, 1);
   assert.equal(out.splitReplyBySentence, true);
   assert.equal(out.imageTransport, 'auto');

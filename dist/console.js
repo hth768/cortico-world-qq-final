@@ -251,7 +251,8 @@ var listenPanel = {
           });
           del.classList.add("listen-del-btn");
           del.title = "\u4ECE\u76D1\u542C\u76EE\u5F55\u5220\u9664";
-          friendTable.addRow([{ text: String(f.id), cls: "mono" }, f.nickname || "\u2014", listen.el, del]);
+          const blocked = data.privateBlacklist?.includes(f.id);
+          friendTable.addRow([{ text: String(f.id), cls: "mono" }, f.nickname || "\u2014", blocked ? "\u5DF2\u5C4F\u853D" : listen.el, del]);
         }
       }
       friendSheet.appendChild(friendTable.el);
@@ -370,7 +371,39 @@ var listenPanel = {
       }
       if (!data.conversations.length) table.clear("\u6682\u65E0\u4F1A\u8BDD");
       active.body.appendChild(table.el);
-      host.append(batch.el, active.el);
+      const rules = ui.foldSheet("private-rules", { title: "\u79C1\u804A\u76D1\u542C\u89C4\u5219" });
+      const mode = ui.select({
+        value: data.privateMode ?? "whitelist",
+        options: [{ value: "whitelist", label: "\u767D\u540D\u5355\uFF08\u4EC5\u76EE\u5F55\u5185\uFF09" }, { value: "blacklist", label: "\u9ED1\u540D\u5355\uFF08\u542B\u964C\u751F\u4EBA\uFF09" }]
+      });
+      const denied = ui.input({ value: (data.privateBlacklist ?? []).join(" "), placeholder: "\u591A\u4E2A QQ \u53F7\u7528\u7A7A\u683C\u6216\u9017\u53F7\u5206\u9694" });
+      let autoListen = !!data.autoListenNewFriends;
+      const auto = ui.checkbox("\u65B0\u597D\u53CB\u81EA\u52A8\u52A0\u5165\u76D1\u542C\u5E76\u901A\u77E5\u6A21\u578B\uFF08\u4E0D\u4F1A\u901A\u8FC7\u597D\u53CB\u7533\u8BF7\uFF09", {
+        checked: autoListen,
+        onChange: (checked) => {
+          autoListen = checked;
+        }
+      });
+      rules.body.append(
+        ui.field("\u79C1\u804A\u76D1\u542C\u6A21\u5F0F", mode),
+        ui.msgline("\u9ED1\u540D\u5355\u6A21\u5F0F\u63A5\u6536\u6240\u6709\u672A\u5C4F\u853D\u3001\u672A\u6682\u505C\u7684\u79C1\u804A\uFF0C\u5305\u62EC\u964C\u751F\u4EBA\u3002\u4ECE\u76EE\u5F55\u5220\u9664\u4E0D\u4F1A\u5C4F\u853D\u8BE5\u53F7\u7801\u3002"),
+        ui.field("\u79C1\u804A\u9ED1\u540D\u5355\uFF08\u4E24\u79CD\u6A21\u5F0F\u5747\u7981\u6B62\u6536\u53D1\uFF09", denied),
+        auto.el,
+        ui.button("\u4FDD\u5B58\u79C1\u804A\u89C4\u5219", { onClick: () => {
+          const ids = denied.value.trim().split(/[\s,，]+/).filter(Boolean);
+          if (ids.some((id) => !/^[1-9]\d*$/.test(id) || !Number.isSafeInteger(Number(id)))) {
+            status.textContent = "\u8BF7\u5728\u79C1\u804A\u9ED1\u540D\u5355\u4E2D\u586B\u5199\u6709\u6548\u7684 QQ \u53F7\u3002";
+            status.classList.add("bad");
+            return;
+          }
+          void save({
+            "worlds.qqbot.privateMode": mode.value,
+            "worlds.qqbot.privateBlacklist": [...new Set(ids)].join(" "),
+            "worlds.qqbot.autoListenNewFriends": autoListen
+          }, "\u79C1\u804A\u89C4\u5219");
+        } })
+      );
+      host.append(rules.el, batch.el, active.el);
     };
     const load = async () => {
       status.textContent = "\u52A0\u8F7D\u76D1\u542C\u72B6\u6001\u2026";
@@ -1304,6 +1337,8 @@ var STICKER_EXTRA_KEYS = [
 var AUTOSPLIT_KEYS = [
   "worlds.qqbot.splitReplyBySentence",
   "worlds.qqbot.sentencesPerMessage",
+  "worlds.qqbot.splitByComma",
+  "worlds.qqbot.splitCommaMinChars",
   "worlds.qqbot.splitMinSentenceChars",
   "worlds.qqbot.splitNoSplitChars",
   "worlds.qqbot.splitForwardChars",
@@ -1562,7 +1597,12 @@ var sensePanel = {
             unbold: true,
             inlineBoolean: true
           };
+          if (def.key === "worlds.qqbot.proactive.prompt" || def.key === "worlds.qqbot.qzone.postPrompt") {
+            opts.multiline = true;
+            opts.rows = 4;
+          }
           if (def.key === "worlds.qqbot.proactive.mode") opts.labels = PROACTIVE_MODE_LABELS;
+          if (def.key === "worlds.qqbot.voice.ttsFailure") opts.labels = { stop: "\u505C\u6B62\u53D1\u9001\uFF08\u9ED8\u8BA4\uFF09", text: "\u56DE\u9000\u6587\u5B57" };
           if (def.key === "worlds.qqbot.atPosition") opts.labels = { head: "\u7B2C\u4E00\u6761\u5F00\u5934", tail: "\u6700\u540E\u4E00\u6761\u672B\u5C3E" };
           if (def.key === ASR_MODE_KEY) opts.labels = ASR_MODE_LABELS;
           if (def.key.startsWith("worlds.qqbot.asr.")) opts.rows = 1;
@@ -1762,6 +1802,8 @@ var sensePanel = {
           right.className = "sense-col";
           for (const key of [
             "worlds.qqbot.sentencesPerMessage",
+            "worlds.qqbot.splitByComma",
+            "worlds.qqbot.splitCommaMinChars",
             "worlds.qqbot.splitMinSentenceChars",
             "worlds.qqbot.splitNoSplitChars",
             "worlds.qqbot.splitForwardChars"
@@ -1833,6 +1875,8 @@ var sensePanel = {
           right.className = "sense-col";
           appendField(left, "worlds.qqbot.proactive.mode");
           appendField(left, "worlds.qqbot.proactive.withNickname");
+          appendField(left, "worlds.qqbot.proactive.allowSkip");
+          appendField(left, "worlds.qqbot.proactive.prompt");
           appendField(right, "worlds.qqbot.proactive.dailyQuota");
           appendField(right, "worlds.qqbot.proactive.minGapMin");
           cols.append(left, right);
@@ -1883,6 +1927,7 @@ var sensePanel = {
           if (providerDef) providerRow.appendChild(fieldFor(providerDef, (v) => renderProviderFields(String(v))));
           appendField(providerRow, "worlds.qqbot.voice.tts");
           left.appendChild(providerRow);
+          appendField(left, "worlds.qqbot.voice.ttsFailure");
           appendField(left, "worlds.qqbot.voice.voiceFileDir");
           left.appendChild(providerFields);
           right.appendChild(providerNotes);
@@ -2142,6 +2187,8 @@ var sensePanel = {
           const right = document.createElement("div");
           right.className = "sense-col";
           appendField(left, "worlds.qqbot.qzone.postReminderEnabled");
+          appendField(left, "worlds.qqbot.qzone.allowSkip");
+          appendField(left, "worlds.qqbot.qzone.postPrompt");
           const imageKey = "worlds.qqbot.qzone.imageMode";
           const imageDef = byKey.get(imageKey);
           if (imageDef) {

@@ -274,6 +274,7 @@ export interface SplitReplyOptions {
   /** 单条消息字节上限，超过则对文字再按字节硬切。 */
   maxBytes: number;
   /** 短句合并阈值：一句的「字数」低于该值时不单独成条，并入相邻一条（0=关闭）。 */
+  commaMinChars?: number;
   minSentenceChars?: number;
   /** 整段字数达到该值时放弃拆句、整段作为一条发送（0=关闭）。 */
   noSplitChars?: number;
@@ -364,7 +365,7 @@ export function splitReplyIntoMessages(segments: OneBotSegment[], opts: SplitRep
       const faces = textParts.filter((s) => s.type === 'face');
       const ats = textParts.filter((s) => s.type === 'at');
       const heads = textParts.filter((s) => s.type === 'reply');
-      const sentences = splitSentences(fullText, opts.minSentenceChars ?? 0);
+      const sentences = splitSentences(fullText, opts.minSentenceChars ?? 0, opts.commaMinChars);
       if (sentences.length <= 1) {
         groups.push(textParts);
       } else {
@@ -446,7 +447,22 @@ export interface ReplyPlan {
 }
 
 /** 按句切分（同一套标点规则），供常规拆句与合并转发共用。 */
-function splitSentences(fullText: string, minChars: number): string[] {
+function splitSentences(fullText: string, minChars: number, commaMinChars = 0): string[] {
+  if (commaMinChars > 0 && !/[。！？!?；;\r\n]|\.(?=\s|$)/.test(fullText)
+    && countChars(fullText) >= commaMinChars) {
+    const parts: string[] = [];
+    let start = 0;
+    // 跳过链接、行内代码和数字中的逗号，保留分句逗号本身。
+    for (const m of fullText.matchAll(/(?:https?:\/\/|www\.)[^\s，]+|`[^`]*`|\d[,，](?=\d)|[,，]/gi)) {
+      if (m[0].length !== 1) continue;
+      parts.push(fullText.slice(start, m.index + 1).trim());
+      start = m.index + 1;
+    }
+    if (start) {
+      parts.push(fullText.slice(start).trim());
+      return mergeShortSentences(parts.filter(Boolean), Math.max(3, minChars));
+    }
+  }
   const raw = fullText
     .split(/(?<=[。！？!?；;])|\r\n|[\r\n]/)
     .map((s) => s.trim())
@@ -470,7 +486,7 @@ function buildForwardNodes(
   // at / reply 段进不了纯文本 node，但丢掉就等于「@ 了却没 @ 到」，塞进第一个 node 的头部。
   const heads = textParts.filter((s) => s.type === 'reply');
   const ats = textParts.filter((s) => s.type === 'at');
-  const sentences = splitSentences(fullText, minChars);
+  const sentences = splitSentences(fullText, minChars, opts.splitBySentence ? opts.commaMinChars : 0);
   const per = Math.max(1, opts.sentencesPerMessage || 1);
   for (let i = 0; i < sentences.length; i += per) {
     const chunk = sentences.slice(i, i + per).join('');

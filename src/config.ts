@@ -65,6 +65,9 @@ export interface QQWorldConfig {
   mentionOnlyGroups: string | number[];
   /** 监听中的私聊对方 QQ（activePrivatePeers）；同上，字符串或数组皆可。 */
   privates: string | number[];
+  privateMode: 'whitelist' | 'blacklist';
+  privateBlacklist: string | number[];
+  autoListenNewFriends: boolean;
   /** 已加入监听目录但暂时取消监听的私聊 QQ。 */
   pausedPrivates: string | number[];
   /** 私聊聚合窗口（ms），fat-fish PRIVATE_AGGREGATION_WINDOW。 */
@@ -148,6 +151,8 @@ export interface QQWorldConfig {
   imageTransport: 'auto' | 'path' | 'base64';
   /** 是否把图片作为附件交给模型（需要模型支持图像）。 */
   deliverImageAttachments: boolean;
+  splitByComma: boolean;
+  splitCommaMinChars: number;
   /** 发送时按句拆分多条（fat-fish SPLIT_REPLY_BY_SENTENCE）。 */
   splitReplyBySentence: boolean;
   atPosition: 'head' | 'tail';
@@ -238,6 +243,8 @@ export interface QQWorldConfig {
     silentHours: number;
     dailyQuota: number;
     dedupWindow: number;
+    prompt: string;
+    allowSkip: boolean;
     /** 主动说话是否带对象昵称/称呼；关闭后不称呼对方具体名字，直接用「你」。默认 true。 */
     withNickname: boolean;
   };
@@ -302,6 +309,7 @@ export interface QQWorldConfig {
     voiceExtraTts: string;
     /** 预制 WAV 根目录，相对路径基于 dataDir，留空关闭本地文件。 */
     voiceFileDir: string;
+    ttsFailure: 'stop' | 'text';
     /** VoxCPM 本地 TTS 服务基址（provider 选 voxcpm 时必填），如 http://127.0.0.1:8765。 */
     voxcpmUrl: string;
     /** VoxCPM 音色描述（自然语言），如「温柔女声」。 */
@@ -394,6 +402,9 @@ export const QQ_DEFAULTS: QQWorldConfig = {
   pausedGroups: [],
   mentionOnlyGroups: [],
   privates: [],
+  privateMode: 'whitelist',
+  privateBlacklist: [],
+  autoListenNewFriends: false,
   pausedPrivates: [],
   privateAggregationWindow: 0,
   receiveMode: 'hybrid',
@@ -443,6 +454,8 @@ export const QQ_DEFAULTS: QQWorldConfig = {
   splitReplyBySentence: true,
   atPosition: 'head',
   sentencesPerMessage: 1,
+  splitByComma: false,
+  splitCommaMinChars: 20,
   splitMinSentenceChars: 0,
   splitNoSplitChars: 0,
   splitForwardChars: 0,
@@ -497,10 +510,14 @@ export const QQ_DEFAULTS: QQWorldConfig = {
     silentHours: 6,
     dailyQuota: 20,
     dedupWindow: 12,
+    prompt: '',
+    allowSkip: true,
     withNickname: true,
   },
   qzone: {
     enabled: false,
+    postPrompt: '',
+    allowSkip: true,
     postReminderEnabled: true,
     publicFeedEnabled: true,
     tickSec: 900,
@@ -557,6 +574,7 @@ export const QQ_DEFAULTS: QQWorldConfig = {
     voiceTimeout: 120,
     voiceExtraTts: '{}',
     voiceFileDir: 'voices',
+    ttsFailure: 'stop',
     voxcpmUrl: 'http://127.0.0.1:8765',
     voxcpmVoiceDesc: '一个可爱的二次元萌妹，声音娇俏甜美软糯，语速轻快活泼，带点撒娇黏人的语气，像游戏里的吉祥物少女',
     voxcpmSpeed: 1.0,
@@ -651,6 +669,9 @@ export const QQ_CONFIG_GROUP: ConfigGroup = {
       'worlds.qqbot.groups': { type: 'string', title: '监听群', 'x-hot': true, description: '监听的群号，用空格或逗号分隔；空=不监听任何群（白名单模式，与私聊一致）。改完即时生效，不用重启。' },
       'worlds.qqbot.pausedGroups': { type: 'string', title: '暂停监听的群', 'x-hot': true, 'x-hidden': true, description: '已加入监听目录但暂时取消监听的群；由「连接与监听」页维护。' } as any,
       'worlds.qqbot.privates': { type: 'string', title: '监听私聊', 'x-hot': true, description: '监听的私聊对方 QQ 号，用空格或逗号分隔。改完即时生效，不用重启。' },
+      'worlds.qqbot.privateMode': { type: 'string', enum: ['whitelist', 'blacklist'], title: '私聊监听模式', 'x-hot': true, description: '默认仅监听目录内的私聊。黑名单模式接收所有未被屏蔽或暂停的私聊，包括陌生人。' },
+      'worlds.qqbot.privateBlacklist': { type: 'string', title: '私聊黑名单', 'x-hot': true, description: '用空格或逗号分隔 QQ 号。两种模式均禁止与这些号码收发私聊，私聊分流也不例外。' },
+      'worlds.qqbot.autoListenNewFriends': { type: 'boolean', title: '新好友自动加入监听', 'x-hot': true, description: '收到 OneBot 的 friend_add 后将新好友加入目录并通知模型。不自动通过好友申请。默认关闭。' },
       'worlds.qqbot.pausedPrivates': { type: 'string', title: '暂停监听的私聊', 'x-hot': true, 'x-hidden': true, description: '已加入监听目录但暂时取消监听的私聊 QQ；由「连接与监听」页维护。' } as any,
       'worlds.qqbot.receiveMode': {
         type: 'string', title: '消息接收模式', enum: ['hybrid', 'batch', 'active', 'passive'], 'x-hot': false,
@@ -732,6 +753,8 @@ export const QQ_CONFIG_GROUP: ConfigGroup = {
       'worlds.qqbot.forwardByMessageId': { type: 'boolean', title: '允许按消息 id 合并转发', 'x-hot': false, description: '开启后可使用 qq_forward_by_id 工具：把本 bot 已接收或已发出的多条消息，用 send_forward_msg 合成「一张合并转发卡片」发出（卡片由本 bot 发出，node 身份只能是 bot 自己；卡片内每条消息用文本标注原始发送者昵称+QQ号并保留原文内容，不伪造任何身份）。需要协议端支持 send_forward_msg 与 get_msg（NapCat/Lagrange/SnowLuma 等 OneBot v11 实现大多支持）。只能转发本 bot 见过的消息（message id 必须在本地记录内），无法转发从未见过的消息。' },
       'worlds.qqbot.sentencesPerMessage': { type: 'integer', title: '每条句数', minimum: 1, maximum: 10, 'x-hot': true },
       'worlds.qqbot.atPosition': { type: 'string', title: '@ 放置位置', enum: ['head', 'tail'], 'x-hot': true, description: 'head默认放在第一条开头；tail放在最后一条文字消息末尾。' },
+      'worlds.qqbot.splitByComma': { type: 'boolean', title: '无句末标点时按逗号分句', 'x-hot': true, description: '仅在开启按句拆分、整段没有句末标点和换行且字数足够时尝试。默认关闭。' },
+      'worlds.qqbot.splitCommaMinChars': { type: 'integer', title: '逗号分句起始字数', minimum: 1, maximum: 5000, 'x-hot': true, description: '不计标点和空白，默认 20 字。仍遵守短句合并、整段发送和合并转发设置。' },
       'worlds.qqbot.splitMinSentenceChars': { type: 'integer', title: '短句合并·字数内不单独成条', minimum: 0, maximum: 100, 'x-hot': true, description: '一句的「字数」（不计空白和标点）低于该值时，不单独发一条，直接并到相邻那条消息里，避免「太棒了！」「确实。」这种碎气泡。0=关闭。默认 0（关闭）。' },
       'worlds.qqbot.splitNoSplitChars': { type: 'integer', title: '超长整段·字数达到就不拆', minimum: 0, maximum: 5000, 'x-hot': true, description: '整段回复字数达到该值时放弃按句拆分，整段作为一条消息发出（仍是普通气泡，仍遵守单条字节上限）。0=关闭。默认 0（关闭）。应与下面的「转合并转发」同序：本项小于它。' },
       'worlds.qqbot.splitForwardChars': { type: 'integer', title: '转合并转发·字数达到就发卡片', minimum: 0, maximum: 20000, 'x-hot': true, description: '整段回复字数达到该值时，改用「合并转发」一张卡片发送（每 sentencesPerMessage 句一个节点）。协议端不支持 send_forward_msg 时自动回退成普通分段发送，不会丢内容。0=关闭。默认 0（关闭）。' },
@@ -779,6 +802,8 @@ export const QQ_CONFIG_GROUP: ConfigGroup = {
       'worlds.qqbot.proactive.dailyQuota': { type: 'integer', title: '每日上限', minimum: 0, maximum: 200, 'x-hot': true, description: '每日主动消息条数上限（0=不限）。' },
       'worlds.qqbot.proactive.minGapMin': { type: 'integer', title: '群内发言后多久可主动冒泡（分钟）', minimum: 0, 'x-hot': true, description: '从机器人在该群最近一次成功发言算起。间隔内跳过该群，不唤醒模型、不占主动配额。0 表示关闭此限制。' },
       'worlds.qqbot.qzone.enabled': { type: 'boolean', title: 'QQ空间动态', 'x-hot': false, description: '开启后可在 QQ 空间发动态、自动冒泡、回复评论。需重启生效。' },
+      'worlds.qqbot.qzone.postPrompt': { type: 'string', title: '发说说提示词', 'x-hot': true, description: '自定义自动提醒时的选题和表达风格，留空使用内置提示。不影响手动发帖和评论。' },
+      'worlds.qqbot.qzone.allowSkip': { type: 'boolean', title: '允许跳过发说说', 'x-hot': true, description: '收到定时发帖提醒时，允许模型在没有合适内容时不发说说。' },
       'worlds.qqbot.qzone.postReminderEnabled': { type: 'boolean', title: '提醒发说说', 'x-hot': true, description: '开启后按设定的间隔和概率提醒 bot 发空间动态。关闭后仍可手动发说说，评论回复由原设置控制。保存后立即生效。' },
       'worlds.qqbot.qzone.publicFeedEnabled': { type: 'boolean', title: '允许浏览空友爱看', 'x-hot': true, description: '允许 AI 浏览空友爱看的推荐和评论，以及点赞、推和转发。关闭后仍可查看好友动态、发普通说说。保存后立即生效。' },
       'worlds.qqbot.qzone.dailyQuota': { type: 'integer', title: '每日自动动态上限', minimum: 0, maximum: 50, 'x-hot': true, description: '后台自动发动态的每日条数上限（0=不限）。' },
@@ -789,6 +814,8 @@ export const QQ_CONFIG_GROUP: ConfigGroup = {
       'worlds.qqbot.qzone.autoReplyComments.pollIntervalSec': { type: 'integer', minimum: 60, maximum: 86400, title: '空间评论轮询间隔（秒）', 'x-hot': false, description: '默认 180 秒。重启生效。' },
       'worlds.qqbot.qzone.autoReplyComments.enabled': { type: 'boolean', title: '自动回复空间评论', 'x-hot': false, description: '收到空间评论时自动生成并回复。需重启生效。' },
       'worlds.qqbot.qzone.commentAction': { type: 'string', title: '评论回复 action', 'x-hot': true, description: '回复评论用的 OneBot action（NapCat/SnowLuma 为 `comment_qzone`；不同版本可能不同，留 `auto` 即用内置默认值）。' },
+      'worlds.qqbot.proactive.prompt': { type: 'string', title: '主动聊天提示词', 'x-hot': true, description: '自定义主动聊天的选题和表达风格，留空使用内置提示。目标和发送方式自动附加。' },
+      'worlds.qqbot.proactive.allowSkip': { type: 'boolean', title: '允许跳过主动聊天', 'x-hot': true, description: '自动提醒时允许模型判断是否适合开口。跳过不占用发送配额，仍遵守提醒冷却。手动触发不受影响。' },
       'worlds.qqbot.proactive.withNickname': { type: 'boolean', title: '主动说话带昵称/称呼', 'x-hot': true, description: '开启时主动消息会称呼对方昵称；关闭后不称呼对方具体名字，直接用「你」即可。改完即时生效。' },
       'worlds.qqbot.groupSpeak.enabled': { type: 'boolean', title: '群聊发言限速', 'x-hot': true, description: '开启后限制每个群在单位窗口内被 bot 发出的消息总量，防止刷屏/死循环灌水。' },
       'worlds.qqbot.groupSpeak.maxPerWindow': { type: 'integer', title: '窗口内最大条数', minimum: 1, maximum: 200, 'x-hot': true, description: '滑动窗口内允许发出的群消息上限（含主动与回复）。' },
@@ -815,7 +842,7 @@ export const QQ_CONFIG_GROUP: ConfigGroup = {
       'worlds.qqbot.admin.allowSelf': { type: 'boolean', title: 'AI可自主管理', 'x-hot': true, description: '为 true 时，bot（AI 本人）可自行判断并执行管理操作（撤回/禁言/公告等），无需某个人下令。为 false 则仅“授权指挥官”（白名单/群管/群主）能触发，普通成员无法让 bot 行动，但 bot 也不会在有人刚发言的会话里自主管理。群主/管理员始终受 protectOwner/protectAdmins 保护。注意：踢人（qq_admin 的 action=kick）不受此项放行，由“AI可自主踢人”单独控制。' },
       'worlds.qqbot.admin.allowSelfKick': { type: 'boolean', title: 'AI可自主踢人', 'x-hot': true, description: '为 true 时，bot 可自行判断把成员踢出群（无需人下令）。默认 false：踢人不可逆，只认“授权指挥官”（白名单/群管理员/群主）在对话里明确下令，普通成员与 AI 自主都不行。群主/管理员仍受 protectOwner/protectAdmins 保护。' },
       'worlds.qqbot.admin.kickRejectRejoin': { type: 'boolean', title: '踢人时拒绝再加群', 'x-hot': true, description: '为 true（默认）时，踢出群聊的同时附带“拒绝该用户再次加群”。为 false 则只踢出，对方仍可重新申请（能否进来取决于审核设置）。' },
-      'worlds.qqbot.allowPrivateRedirect': { type: 'boolean', title: '允许私聊分流', 'x-hot': true, description: '为 true 时，群里若话题涉及隐私 / 尴尬 / 敏感，bot 可把回复改为私聊发送给当事人（而非群里公开）：qq_send 对 private:<QQ> 目标会跳过监听名单限制，直接向该群成员私聊。默认关闭：为 false 时只能在群里回复，无法私聊分流（private 目标仍须先经监听名单）。' },
+      'worlds.qqbot.allowPrivateRedirect': { type: 'boolean', title: '允许私聊分流', 'x-hot': true, description: '为 true 时，群里若话题涉及隐私 / 尴尬 / 敏感，bot 可把回复改为私聊发送给当事人（而非群里公开）：qq_send 对 private:<QQ> 目标可向白名单以外的群成员私聊，黑名单和暂停仍生效。默认关闭：为 false 时只能在群里回复，无法私聊分流（private 目标仍须先经监听名单）。' },
       'worlds.qqbot.selfName': { type: 'string', title: '自称(第一人称)', 'x-hot': true, description: '主动说话调度器与作息状态文本里使用的自称。留空=回退到登录 QQ 昵称、再回退「我」；填了则强制用此值，换称呼零改码。' },
   },
   },
@@ -851,6 +878,8 @@ export const QQ_PATCH_KEYS: string[] = [
   'splitReplyBySentence',
   'atPosition',
   'sentencesPerMessage',
+  'splitByComma',
+  'splitCommaMinChars',
   'splitMinSentenceChars',
   'splitNoSplitChars',
   'splitForwardChars',
@@ -890,6 +919,10 @@ export const QQ_PATCH_KEYS: string[] = [
   'worlds.qqbot.voice.asr': { type: 'boolean', title: '收语音转文字', 'x-hot': false, description: '控制收到的语音消息是否转写。音频附件回退和视频音轨识别分别由各自设置控制。' },
   'worlds.qqbot.voice.tts': { type: 'boolean', title: '允许主模型发语音', 'x-hot': false, description: '允许通过 qq_send 合成语音或发送已有的 WAV。支持 emotion 的 local、custom 服务可用 voiceEmotion 逐句选择情绪。' },
   'worlds.qqbot.voice.voiceFileDir': { type: 'string', title: '预制语音目录', 'x-hot': true, description: '仅允许读取此目录内的 WAV，最多 16 MiB。相对路径基于部署数据目录，默认 voices。可指定 GPT-SoVITS 的 out 目录，留空禁用本地文件。其他扩展提供的 WAV 附件不依赖该目录。' },
+  'worlds.qqbot.voice.ttsFailure': {
+    type: 'string', title: '语音发送失败时', enum: ['stop', 'text'], 'x-hot': true,
+    description: '普通语音合成失败或被协议端明确拒绝后，默认停止并提示模型重写。选「回退文字」会发送原稿。若发送超时、语音已关闭或指定了文件或情绪，均不会自动补发。',
+  },
   'worlds.qqbot.voice.audioFallback': { type: 'boolean', title: 'ASR 失败回退音频', 'x-hot': false, description: 'ASR 取不到文字时，把音频作为 blob 丢给多模态模型听（需模型支持 audio/wav）。' },
   'worlds.qqbot.voice.voiceBaseUrl': { type: 'string', title: '语音模型网址', 'x-hot': false, description: 'Breeze 填 /text-to-speech 前的基址（含服务所需版本路径）。custom / local 填OpenAI 兼容音频端点基址。远程如 https://open.bigmodel.cn/api/paas/v4 或 https://api.openai.com/v1；本地如 http://localhost:8000/v1（VoxCPM2 经 vLLM-Omni）。ASR 走 {网址}/audio/transcriptions，TTS 走 {网址}/audio/speech。' },
   'worlds.qqbot.voice.voiceApiKeySecret': { type: 'string', title: '语音 API Key 变量', 'x-hot': false, description: 'custom / breeze 的密钥变量名（密钥在控制台密钥库填写，默认 VOICE_API_KEY）。local 供应商免 API Key，留空即可。' },
@@ -975,7 +1008,7 @@ export const QQ_ASR_GROUP: ConfigGroup = {
 export function toIds(raw: unknown): number[] {
   const ok = (n: number): boolean => Number.isInteger(n) && n > 0;
   if (Array.isArray(raw)) return raw.map(Number).filter(ok);
-  if (typeof raw === 'string') return raw.split(/[\s,]+/).map(Number).filter(ok);
+  if (typeof raw === 'string') return raw.split(/[\s,，]+/).map(Number).filter(ok);
   return [];
 }
 
@@ -988,6 +1021,9 @@ export function normalizeConfig(raw: QQConfigSection): QQWorldConfig {
   c.pausedGroups = toIds(c.pausedGroups);
   c.mentionOnlyGroups = toIds(c.mentionOnlyGroups);
   c.privates = toIds(c.privates);
+  if (c.privateMode !== 'blacklist') c.privateMode = 'whitelist';
+  c.privateBlacklist = toIds(c.privateBlacklist);
+  if (typeof c.autoListenNewFriends !== 'boolean') c.autoListenNewFriends = false;
   c.pausedPrivates = toIds(c.pausedPrivates);
   if (typeof c.privateAggregationWindow !== 'number') c.privateAggregationWindow = QQ_DEFAULTS.privateAggregationWindow;
   c.triggerKeywords = (Array.isArray(c.triggerKeywords) ? c.triggerKeywords : String(c.triggerKeywords ?? '').split(/[,，\r\n]+/))
@@ -1042,6 +1078,8 @@ export function normalizeConfig(raw: QQConfigSection): QQWorldConfig {
   if (typeof c.videoLinkGroups !== 'string' && !Array.isArray(c.videoLinkGroups)) c.videoLinkGroups = [];
   if (typeof c.sentencesPerMessage !== 'number') c.sentencesPerMessage = 1;
   if (c.atPosition !== 'head' && c.atPosition !== 'tail') c.atPosition = 'head';
+  if (typeof c.splitByComma !== 'boolean') c.splitByComma = QQ_DEFAULTS.splitByComma;
+  if (!Number.isInteger(c.splitCommaMinChars) || c.splitCommaMinChars < 1 || c.splitCommaMinChars > 5000) c.splitCommaMinChars = QQ_DEFAULTS.splitCommaMinChars;
   if (!Number.isInteger(c.splitMinSentenceChars) || c.splitMinSentenceChars < 0 || c.splitMinSentenceChars > 100) c.splitMinSentenceChars = QQ_DEFAULTS.splitMinSentenceChars;
   if (!Number.isInteger(c.splitNoSplitChars) || c.splitNoSplitChars < 0 || c.splitNoSplitChars > 5000) c.splitNoSplitChars = QQ_DEFAULTS.splitNoSplitChars;
   if (!Number.isInteger(c.splitForwardChars) || c.splitForwardChars < 0 || c.splitForwardChars > 20000) c.splitForwardChars = QQ_DEFAULTS.splitForwardChars;
@@ -1115,12 +1153,16 @@ export function normalizeConfig(raw: QQConfigSection): QQWorldConfig {
   if (typeof p.silentHours !== 'number') p.silentHours = QQ_DEFAULTS.proactive.silentHours;
   if (typeof p.dailyQuota !== 'number') p.dailyQuota = QQ_DEFAULTS.proactive.dailyQuota;
   if (typeof p.dedupWindow !== 'number') p.dedupWindow = QQ_DEFAULTS.proactive.dedupWindow;
+  if (typeof p.prompt !== 'string') p.prompt = '';
+  if (typeof p.allowSkip !== 'boolean') p.allowSkip = true;
   if (typeof p.withNickname !== 'boolean') p.withNickname = QQ_DEFAULTS.proactive.withNickname;
   // qzone 子对象原地合并
   const q = c.qzone = c.qzone && typeof c.qzone === 'object'
     ? Object.assign(c.qzone, { ...QQ_DEFAULTS.qzone, ...c.qzone })
     : { ...QQ_DEFAULTS.qzone };
   if (typeof q.enabled !== 'boolean') q.enabled = false;
+  if (typeof q.postPrompt !== 'string') q.postPrompt = '';
+  if (typeof q.allowSkip !== 'boolean') q.allowSkip = true;
   if (typeof q.postReminderEnabled !== 'boolean') q.postReminderEnabled = QQ_DEFAULTS.qzone.postReminderEnabled;
   if (typeof q.publicFeedEnabled !== 'boolean') q.publicFeedEnabled = QQ_DEFAULTS.qzone.publicFeedEnabled;
   if (typeof q.tickSec !== 'number') q.tickSec = QQ_DEFAULTS.qzone.tickSec;
@@ -1180,6 +1222,7 @@ export function normalizeConfig(raw: QQConfigSection): QQWorldConfig {
   if (typeof vc.asr !== 'boolean') vc.asr = true;
   if (typeof vc.tts !== 'boolean') vc.tts = true;
   if (typeof vc.audioFallback !== 'boolean') vc.audioFallback = true;
+  if (vc.ttsFailure !== 'text') vc.ttsFailure = 'stop';
   if (typeof vc.voiceBaseUrl !== 'string') vc.voiceBaseUrl = QQ_DEFAULTS.voice.voiceBaseUrl;
   vc.voiceApiKeySecret = (typeof vc.voiceApiKeySecret === 'string' && vc.voiceApiKeySecret.trim()) || QQ_DEFAULTS.voice.voiceApiKeySecret;
   if (typeof vc.voiceVoice !== 'string') vc.voiceVoice = QQ_DEFAULTS.voice.voiceVoice;

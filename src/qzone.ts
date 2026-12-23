@@ -23,6 +23,8 @@ export interface QZoneAutoReplyConfig {
 export interface QZoneConfig {
   /** 是否启用 QQ 空间（动态/评论回复）。 */
   enabled: boolean;
+  postPrompt: string;
+  allowSkip: boolean;
   /** 提醒主模型发说说；只控制后台发帖提醒。 */
   postReminderEnabled: boolean;
   publicFeedEnabled: boolean;
@@ -587,11 +589,12 @@ export class QZonePoster {
     if (this.cfg.dailyQuota > 0 && this.state.dailyCount >= this.cfg.dailyQuota) return;
     if (Math.random() >= this.cfg.chancePerTick) return;
     const ctx = this.getContext().slice(-3000);
-    const nudge =
-      '请你以第一人称主动发一条 QQ 空间动态（说说），可用 qq_qzone（action=post） 工具发布。' +
-      '内容像你自己真实的朋友圈碎碎念：对最近聊天里某件事/某个人发表真实看法、吐槽、安利或简介，或分享当下心情。' +
-      '自然、有梗、带点小情绪，1-3 句最佳，最多不超 100 字，可带少量 emoji，不要客服腔。' +
-      '最近聊天的取材放在事件 meta.context 里，可据此发挥。';
+    const style = this.cfg.postPrompt.trim() ||
+      '以第一人称分享最近聊天带来的真实感受、吐槽、安利或当下心情。自然简短，1 到 3 句，可带少量 emoji。';
+    const nudge = (this.cfg.allowSkip
+      ? '请判断现在是否适合发 QQ 空间动态。没有值得分享的内容时可以跳过，不调用发帖工具。'
+      : '请发一条 QQ 空间动态。') +
+      '\n' + style + '\n最近聊天可参考事件 meta.context。发布时调用 qq_qzone(action=post)。';
     this.requestLLM(nudge, 'post', ctx ? { context: ctx } : {});
   }
 

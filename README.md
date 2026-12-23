@@ -29,6 +29,7 @@
 - 「私聊始终直投」（`alwaysDirectPrivate`）默认关闭；它只影响主动查收模式（面板上放在该模式的「私聊处理」块）：开启后监听的私聊消息、通知和实时补收直接投递，过旧的群补收仍只入箱。混合/批量本来就直投私聊、被动模式本来就全直投，这三种模式没有可观察差异。群聊里戳 bot 可用 `groupPokeWake`（默认关）按 @ 逻辑唤醒；群成员加入/退出可用 `directMemberEvents`（默认关）直接投递。戳一戳若发起者与被戳者相同，统一显示“戳了自己一下”。若协议端省略 `sender_id` 且目标回显为发起者，默认沿用戳 bot 的处理，可在「接收侧」开启「不明确的群戳按自戳处理」。
 - `stickerPoolDir` 指向本地目录，一级子目录作为分类；空目录会创建默认分类和说明。`[表情]` 全池随机，`[表情:开心]` 按分类抽取。概率由 `stickerPoolChance` 控制；允许单发时，只有一个标记会必定发送一张图片，不受概率影响。池为空、标记被删后没有正文或发送失败时会明确返回失败。`\\[表情:开心]` 可展示字面标记，原有 `[表情14]`、`[表情包:文件名]` 不变。
 - `stickerPoolMaxSide` 默认为 250 像素，发送前用 FFmpeg 压缩到缓存，保留原图；缺少 FFmpeg 时发送原图。`qq_sticker_pool_shrink(dryRun=true)` 只预览，`dryRun=false` 原地整理整库；启动时原地整理默认关闭。图片传输沿用 `imageTransport`，支持远端 base64。
+- 在「自动拆句」开启 `splitByComma` 后，整段没有句末标点和换行且达到 `splitCommaMinChars`（默认 20 字）时，也可按中英文逗号拆分。默认关闭。数字和链接里的逗号会保留，逗号分出的不足 3 字的片段会并入相邻消息。
 - `splitMinSentenceChars`、`splitNoSplitChars`、`splitForwardChars` 默认均为 0（关闭），按需启用短句合并、长文本整段或转发卡片。单条始终遵守字节上限；转发不支持时回退普通消息。`sendIntervalByChars` 可按字数延长发送间隔，默认关闭。
 
 暂停、取消监听、切换账号或接收模式后，旧队列不会绕过当前设置继续投递；主动查收或清空已消费的消息不会重复出现。
@@ -131,7 +132,10 @@ Cortico 的 **QQ（OneBot v11 / NapCat）** World 扩展。以 `fat-fish` 仓库
 | `wsUrl` | `ws://127.0.0.1:3001` | 正向模式地址 |
 | `wsHost` / `wsPort` / `wsPath` | `127.0.0.1` / `8080` / `/onebot/v11/ws` | 反向模式监听。**默认只绑回环**：绑 `0.0.0.0` 会让同网段任何机器连上来伪造事件，且无 Token 时直接拒绝启动 |
 | `token` | `""` | OneBot access_token。反向模式留空时**自动生成随机 Token** 并持久化到 `dataDir/reverse-token.txt`（跨重启稳定），需把它填进协议端「设置反向客户端」；绝不退化成无鉴权监听 |
-| `groups` / `privates` | `[]` | 监听群号 / 私聊 QQ（均为白名单）；`groups` 为空=不监听任何群，`privates` 为空=不监听任何私聊 |
+| `groups` / `privates` | `[]` | 群聊和私聊的监听目录，默认只接收目录内未暂停的会话 |
+| `privateMode` | `whitelist` | 在「连接与监听 → 私聊监听规则」选择 `blacklist` 后接收所有未屏蔽、未暂停的私聊，包括陌生人。此时从目录删除号码仍会收到对方消息 |
+| `privateBlacklist` | `[]` | 用空格或逗号分隔 QQ 号。两种模式都禁止与这些号码收发私聊，私聊分流也受限制 |
+| `autoListenNewFriends` | `false` | 收到 OneBot 的 `friend_add` 通知后，将未被屏蔽和暂停的新好友加入监听目录，保存配置并通知模型。不会自动通过好友申请 |
 | `privateAggregationWindow` | `0` | 私聊连续消息聚合窗口(ms)，0=不聚合 |
 | `gapRecovery.enabled` | `true` | 断档补收：重连/群序号跳档时用历史接口补回缺失消息 |
 | `gapRecovery.groupStaleMinutes` | `30` | 补回的群消息超过该分钟数只进未读箱，不唤醒、不要求回复 |
@@ -152,6 +156,7 @@ Cortico 的 **QQ（OneBot v11 / NapCat）** World 扩展。以 `fat-fish` 仓库
 | `vision.videoAudioEnabled` | `true` | 是否把每个时间窗的音频送入当前 ASR 转写 |
 | `vision.videoMaxBytes` | `67108864` | 单个视频下载上限，默认 64 MiB |
 | `qzone.enabled` | `false` | 启用 QQ 空间动态（说说）功能（需重启生效） |
+| `qzone.postPrompt` / `qzone.allowSkip` | 空 / `true` | 自定义空间发帖提醒，允许模型在没有适合分享的内容时跳过。只影响自动发帖提醒 |
 | `qzone.postReminderEnabled` | `true` | 「QQ空间 → 提醒 bot 发说说」。保存后立即生效；关闭后仍可手动发说说，空间评论按原设置处理。 |
 | `qzone.publicFeedEnabled` | `true` | 「QQ空间 → 允许 AI 浏览空友爱看」。关闭后，AI 不能浏览推荐、读取推荐评论或对推荐动态点赞、推和转发。普通好友动态与说说仍可使用，保存后立即生效。 |
 | `qzone.tickSec` / `qzone.chancePerTick` | `900` / `0.15` | 后台自动冒泡间隔(秒)与每次触发概率 |
@@ -166,6 +171,7 @@ Cortico 的 **QQ（OneBot v11 / NapCat）** World 扩展。以 `fat-fish` 仓库
 | `qzone.commentAction` | `auto` | 回评所用的 OneBot action 名（NapCat/SnowLuma 为 `comment_qzone`；留 `auto` 即用内置默认值，可改）。**v0.6.0 起评论回复改为事件驱动（主模型经 qq_qzone（action=reply） 回复），不再用第二模型** |
 | `proactive.endpoint` / `proactive.apiKeySecret` / `proactive.model` | 已移除 | **v0.6.0 起主动说话改为事件驱动**：不再单独调用 LLM，改由主模型在收到主动说话事件后生成并发送，这些第二模型配置项已删除 |
 | `proactive.dailyQuota` | `20` | 每日主动消息上限（0=不限）。`topicSimilarity`/`tokenLimit` 等第二模型相关配置项已随 0.6.0 移除 |
+| `proactive.prompt` / `proactive.allowSkip` | 空 / `true` | 自定义主动聊天提示词，允许模型在没有话题时跳过。自动提醒保留冷却时间，目标会话首次成功发出消息才计入配额，拆成多条也只计一次 |
 | `proactive.minGapMin` | `30` | bot 在群内成功发言后，至少等待多少分钟才可在同一群主动冒泡。等待期间不唤醒模型、不扣配额，其他群和私聊独立判断。设为 0 可关闭此限制。 |
 | `groupSpeak.enabled` | `true` | 群聊发言频率限制开关（含主动与回复） |
 | `groupSpeak.maxPerWindow` | `12` | 滑动窗口内每个群允许发出的消息上限；长回复拆分后逐条计数 |
@@ -192,7 +198,8 @@ Cortico 的 **QQ（OneBot v11 / NapCat）** World 扩展。以 `fat-fish` 仓库
 | `voice.asr` | `true` | 开启语音识别（收到语音→转文字） |
 | `voice.tts` | `true` | 允许主模型合成语音或发送已有 WAV |
 | `voice.voiceFileDir` | `voices` | 预制 WAV 所在目录，允许绝对路径或相对部署数据目录的路径。留空禁用本地文件 |
-| `voice.audioFallback` | `true` | 当语音合成失败（如本地模型崩溃/超时）时，是否回退为纯文字发送，而不是吞掉这条回复 |
+| `voice.audioFallback` | `true` | 接收语音时若 ASR 没有识别出文字，尝试将音频交给支持音频的模型 |
+| `voice.ttsFailure` | `stop` | 普通语音合成失败默认停止发送，选择 `text` 可回退发送原稿 |
 | `voice.voiceBaseUrl` | `""` | Breeze 填 `/text-to-speech` 之前的服务基址。选 `custom` / `local` 时填 OpenAI 兼容音频端点基址（远程如 `https://open.bigmodel.cn/api/paas/v4` 或 `https://api.openai.com/v1`；本地如 `http://localhost:8000/v1`）。ASR 走 `{网址}/audio/transcriptions`，TTS 走 `{网址}/audio/speech` |
 | `voice.voiceApiKeySecret` | `VOICE_API_KEY` | `custom` / `breeze` 供应商的密钥变量名；值写在部署密钥库（.env）里，由框架 `secret()` 读取。`local` 供应商免 Key，留空即可 |
 | `voice.voiceVoice` | `""` | Breeze 必填 voice_id。其他模型的音色（仅当所选语音模型支持时填写，如 `tongtong`）；留空用服务商默认 |
@@ -216,7 +223,7 @@ Cortico 的 **QQ（OneBot v11 / NapCat）** World 扩展。以 `fat-fish` 仓库
 | `voice.voxcpmTimesteps` | `10` | VoxCPM2 推理步数（越小越快越夸张，1~50） |
 | `voice.voxcpmSeed` | `0` | VoxCPM2 随机种子（0=随机，>0 固定音色/韵律可复现） |
 
-> 连接类参数（mode/地址/端口/token）改动后需**整机重启**生效；监听名单（groups/privates）同理。群聊限速/防死循环/**主动相似度**/作息/闹钟均为热配置，控制台改完即时生效（`routine.*` / `reminder.*` 也是 `x-hot`）。
+> 连接类参数（mode/地址/端口/token）改动后需**整机重启**生效。监听名单及私聊规则保存后即时生效。群聊限速/防死循环/**主动相似度**/作息/闹钟均为热配置，控制台改完即时生效（`routine.*` / `reminder.*` 也是 `x-hot`）。
 
 ## AI 作息（routine）
 
@@ -268,7 +275,8 @@ Cortico 的 **QQ（OneBot v11 / NapCat）** World 扩展。以 `fat-fish` 仓库
 
 - `voice.enabled` 总开关；`voice.asr` / `voice.tts` 分别控制收语音转文字 / 发语音。
 - **语音选择**：不再调用额外的语义判定模型。主模型结合当前上下文决定是否发语音；对方明确要求语音、朗读或用声音回复，或语境明显需要语音时，调用 `qq_send` 并设置 `voice=true`，普通回复省略该参数或设为 `false`。
-- **失败回退**：`voice.audioFallback`（默认开）——当语音合成失败时（本地模型崩了 / 超时 / 端点挂了），回退为纯文字发送，而不是吞掉这条回复。
+- 普通 `voice=true` 遇到服务未就绪、合成失败或协议端明确拒绝时，默认停止发送并提示模型按文字规则重写，再以 `voice=false` 重发。仅在明确选择 `voice.ttsFailure=text` 时才会把原稿作为文字发送，回执会注明。协议端发送超时且结果不明时，请先核对聊天记录。
+- 单独语音不能附带 `at` 或 `reply_message_id`，需要指明对象时请用单独的文字消息。
 
 ### 复用 WAV 和逐句选择情绪
 
@@ -354,7 +362,7 @@ python vox_tts_server.py --host 127.0.0.1 --port 8765
 
 行为要点：
 
-- **TTS**：主模型在 `qq_send` 中设置 `voice=true` 时，把文本 `POST /tts` 拿到 WAV，作为 `record` 语音段发出；若服务未就绪（`/health` 返回 `{ready:false}` 或 `state` 非 `ready`，例如刚启动还在加载模型）或合成失败，自动**回退文字**，不阻塞消息。
+- **TTS**：主模型在 `qq_send` 中设置 `voice=true` 时，把文本 `POST /tts` 拿到 WAV，作为 `record` 语音段发出；若服务未就绪（`/health` 返回 `{ready:false}` 或 `state` 非 `ready`，例如刚启动还在加载模型）或合成失败，按 `voice.ttsFailure` 处理。
 - **ASR（收语音）**：VoxCPM2 服务不含语音识别，`voxcpm` 供应商的收语音**回退到 `native`**（即 NapCat 的 `translate_record`）。若想用本地模型识别，改用 `asr.mode='local'`（见「语音识别（ASR 共享）」配置组）。
 - 与 `local` 区别：`local` 走 OpenAI 兼容 `/audio/speech`（适合 VoxCPM2 经 vLLM-Omni 的场景）；`voxcpm` 走上述自有 `/tts` 接口（适合已有一个独立 TTS 服务的场景）。按你本地实际部署选其一。
 
@@ -366,8 +374,8 @@ python vox_tts_server.py --host 127.0.0.1 --port 8765
 ```ts
 interface VoiceProvider {
   id: string;                                  // 下拉项 key
-  transcribe(ctx): Promise<string | null>;    // 返回转写文本；null=回退文字
-  synthesize(ctx): Promise<RecordSeg | null>;  // 返回 { type:'record', data:{ file } }；null=回退文字
+  transcribe(ctx): Promise<string | null>;    // 返回转写文本；null=未识别出文字
+  synthesize(ctx): Promise<RecordSeg | null>;  // 返回 { type:'record', data:{ file } }；null=合成失败
   checkDeps?(cfg, log): boolean;               // 可选：依赖检查/告警
 }
 ```
@@ -401,7 +409,7 @@ interface VoiceProvider {
 - 群聊发言限速 / 话题防死循环在 `qq_send` 发送环节统一生效：长回复拆成多条 QQ 消息时逐条检查限速并计数；达到上限后，剩余段不发送，工具会报告实际已发条数。会话连续发言超限或对方久未接话时，也会停止发送。这是正常节流，不是报错。
 - **语音工具 / 命令**：
   - 收语音：QQ 语音（SILK_V3）由扩展内置 silk-wasm 解码后送 `asr.transcribeUrl` 识别；未配 `asr.transcribeUrl` 时回退到 `voice.provider` 的 ASR（如 `native` 的 `translate_record`、或 OpenAI 兼容 `/audio/transcriptions`）。QQ 语音多为 SILK，`native` 由 NapCat 服务端解码最稳，`custom`/`local` 一般要 wav/mp3/flac。
-  - 说语音：`voice.tts` 开启且主模型在 `qq_send` 中设置 `voice=true` 时，回复文字经 TTS 合成成语音段（如 `native` 的 `tts` 或 OpenAI 兼容 `/audio/speech`，`local` 可透传 `voiceExtraTts` 做声音克隆/设计）发出；失败且 `voice.audioFallback` 开启时回退文字。
+  - 说语音：`voice.tts` 开启且主模型在 `qq_send` 中设置 `voice=true` 时，回复文字经 TTS 合成成语音段（如 `native` 的 `tts` 或 OpenAI 兼容 `/audio/speech`，`local` 可透传 `voiceExtraTts` 做声音克隆/设计）发出；普通语音失败时按 `voice.ttsFailure` 处理。
   - 运行时命令（聊天里即时生效，优先级高于控制台配置）：`/语音 开` / `/语音 关`（整体开关）、`/语音 asr 开|关`、`/语音 tts 开|关`、`/语音 状态`（查看当前开关与所选供应商）。是否发送语音由主模型在 `qq_send.voice` 中决定。
 - **情绪系统（移植自 fat-fish `emotion.py`）**：
   - 每轮用户发言后，由 LLM 抽取本次心情变化（情绪/强度/起因），维护**全局一份**心情状态（多情绪叠加、自然衰减、主导情绪冷却）。
