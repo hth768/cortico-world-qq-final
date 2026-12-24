@@ -31,7 +31,7 @@ const REMINDER_GUIDE_TEXT =
 const SENSE_GUIDE_TEXTS: Record<string, string> = {
   vision:
     '「辅助视觉」是给主模型补一双眼睛：收到图片时，先用视觉模型把画面描述成文字，再交给主模型理解，' +
-    '适合主模型本身不支持看图的情况。开启后需要填写视觉模型地址、密钥和模型名；视频理解可以在下方单独打开。',
+    '适合主模型本身不支持看图的情况。主模型能识图时可以单独开启动图理解，视频理解可在下方设置。动图和视频共用「语音收发」里的 FFmpeg 路径。',
   proactive:
     '「主动说话」会让 bot 在没人找它时，按自己的状态和时机在监听会话里主动冒泡闲聊。' +
     '可以限制只私聊、只群聊或两者都主动，并设置每日条数和群内发言后的冷却；关闭后只回应消息，不主动开口。',
@@ -2443,6 +2443,15 @@ const sensePanel: WebUiPanel = {
         const body = document.createElement('div');
         body.className = 'sense-settings';
         if (enabledDef && item.key !== 'sticker') body.appendChild(master);
+        if (item.key === 'vision') {
+          const animation = byKey.get('worlds.qqbot.vision.animationEnabled');
+          if (animation) {
+            const row = document.createElement('div');
+            row.className = 'sense-master';
+            row.appendChild(inlineCheck(animation, !!values[animation.key]));
+            body.appendChild(row);
+          }
+        }
         if (guideEl) body.appendChild(guideEl);
         body.append(item.key === 'sticker' ? more : settings, status);
         if (asrBoxSlot) body.insertBefore(asrBoxSlot, status);

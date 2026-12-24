@@ -30,7 +30,7 @@ export interface QQAsrConfig {
   cloudApiKeySecret: string;
   /** 云端 ASR 模型名（OpenAI 兼容 /audio/transcriptions 用，如 whisper-1 / glm-asr-2512）。 */
   cloudModel: string;
-  /** ffmpeg 可执行文件路径（仅用于把 AMR/MP3 等通用语音格式解码成 WAV 送识别；QQ 语音为 SILK_V3，由扩展内置 silk-wasm 解码，无需 ffmpeg）；空=依次找 PATH 与仓库 ffmpeg-static。 */
+  /** 动图、视频抽帧和通用语音解码等共用的 FFmpeg 可执行文件路径。 */
   ffmpegPath: string;
   /** 识别单次超时（毫秒，默认 60000）：解码与 /asr 请求共用。 */
   transcribeTimeout: number;
@@ -200,6 +200,8 @@ export interface QQWorldConfig {
     maxConcurrent: number;
     maxBytes: number;
     timeoutMs: number;
+    /** 将收到的动画按帧序拼成一张预览图。 */
+    animationEnabled: boolean;
     /** 是否自动下载并理解收到的视频。 */
     videoEnabled: boolean;
     /** 视频文件目录（相对部署数据目录或绝对路径）。 */
@@ -481,6 +483,7 @@ export const QQ_DEFAULTS: QQWorldConfig = {
     maxConcurrent: 3,
     maxBytes: 8_000_000,
     timeoutMs: 30000,
+    animationEnabled: false,
     videoEnabled: false,
     videoDir: 'videos',
     videoFrameIntervalSec: 1,
@@ -774,6 +777,7 @@ export const QQ_CONFIG_GROUP: ConfigGroup = {
             'worlds.qqbot.vision.endpoint': { type: 'string', title: '辅助视觉·模型地址', 'x-hot': false, description: 'VLM 的 OpenAI 兼容地址（如 https://api.deepseek.com/v1）。开启辅助视觉后必填。' },
       'worlds.qqbot.vision.apiKeySecret': { type: 'string', title: '辅助视觉·密钥名', 'x-hot': false, description: '密钥在密钥库（部署 .env）里的名字，如 DEEPSEEK_API_KEY；值由框架 secret() 读取，不写在本插件里。开启辅助视觉后必填。' },
 'worlds.qqbot.vision.model': { type: 'string', title: 'VLM 模型', 'x-hot': false, description: '描述图片用的视觉模型名。开启辅助视觉后必填。' },
+      'worlds.qqbot.vision.animationEnabled': { type: 'boolean', title: '动图理解', 'x-hot': true, description: '用「语音收发」设置的 FFmpeg 从 GIF、动态 WebP 和 APNG 中最多抽取 6 帧，按顺序拼成一张图。主模型识图和辅助视觉均可使用，抽帧失败时沿用静态预览。默认关闭。' },
       'worlds.qqbot.vision.videoEnabled': { type: 'boolean', title: '视频理解', 'x-hot': false, description: '开启后自动下载收到的视频，使用 ASR 配置里的 ffmpeg 抽帧拼图；主模型支持图片时直接附图，否则尝试辅助视觉模型。' },
       'worlds.qqbot.vision.videoDir': { type: 'string', title: '视频文件目录', 'x-hot': false, description: '收到的视频保存目录（相对部署数据目录或绝对路径），默认 videos；只保存内容哈希文件名，不保存来源地址。' },
       'worlds.qqbot.vision.videoFrameIntervalSec': { type: 'number', title: '视频抽帧间隔(秒)', minimum: 0.1, maximum: 3600, 'x-hot': false, description: '视频理解时每隔多少秒取一帧，默认 1 秒一帧。' },
@@ -984,7 +988,7 @@ export const QQ_ASR_GROUP: ConfigGroup = {
     },
     'worlds.qqbot.asr.ffmpegPath': {
       type: 'string', title: 'ffmpeg 路径', 'x-hot': false,
-      description: '解码通用语音格式（AMR/MP3 等）用的 ffmpeg 路径；QQ 语音为 SILK_V3，由扩展内置 silk-wasm 解码，无需 ffmpeg。空=依次找 PATH 与仓库 node_modules/ffmpeg-static（win 用 ffmpeg.exe）。',
+      description: '动图和视频抽帧、表情压缩、通用语音解码共用的 FFmpeg 路径。留空时依次查找 PATH 和 node_modules/ffmpeg-static。Windows 可填写 ffmpeg.exe 的完整路径。QQ 的 SILK 语音由内置解码器处理。',
     },
     'worlds.qqbot.asr.transcribeTimeout': {
       type: 'integer', title: '识别超时(毫秒)', minimum: 1000, maximum: 600000, 'x-hot': false,
@@ -1121,6 +1125,7 @@ export function normalizeConfig(raw: QQConfigSection): QQWorldConfig {
   if (typeof vi.maxConcurrent !== 'number' || vi.maxConcurrent < 1) vi.maxConcurrent = QQ_DEFAULTS.vision.maxConcurrent;
   if (typeof vi.maxBytes !== 'number' || vi.maxBytes < 1) vi.maxBytes = QQ_DEFAULTS.vision.maxBytes;
   if (typeof vi.timeoutMs !== 'number' || vi.timeoutMs < 1000) vi.timeoutMs = QQ_DEFAULTS.vision.timeoutMs;
+  if (typeof vi.animationEnabled !== 'boolean') vi.animationEnabled = false;
   if (typeof vi.videoEnabled !== 'boolean') vi.videoEnabled = false;
   if (typeof vi.videoDir !== 'string' || !vi.videoDir) vi.videoDir = QQ_DEFAULTS.vision.videoDir;
   if (typeof vi.videoFrameIntervalSec !== 'number' || vi.videoFrameIntervalSec < 0.1) vi.videoFrameIntervalSec = QQ_DEFAULTS.vision.videoFrameIntervalSec;

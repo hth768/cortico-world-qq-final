@@ -18,6 +18,8 @@ test('normalizeConfig 补全缺省值且保持对象引用身份（x-hot 生效�
   assert.equal(out.splitByComma, false);
   assert.equal(out.splitCommaMinChars, 20);
   assert.equal(out.voice.ttsFailure, 'stop');
+  assert.equal(out.vision.animationEnabled, false);
+  assert.equal(normalizeConfig({ vision: { animationEnabled: 'false' } } as never).vision.animationEnabled, false);
   assert.equal(out.proactive.allowSkip, true);
   assert.equal(out.qzone.allowSkip, true);
   assert.equal(out.sentencesPerMessage, 1);

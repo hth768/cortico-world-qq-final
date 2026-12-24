@@ -1585,9 +1585,11 @@ test('时间面板控制 qq.now 精度；旧配置和无效时区都默认到分
   assert.doesNotMatch(now(), /\d{2}:\d{2}:\d{2}/);
 });
 
+const doubleFrameGif = Buffer.from('47494638396101000100800000000000ffffff21f904000a0000002c000000000100010000020244010021f904000a0000002c00000000010001000002024c01003b', 'hex');
+
 test('动画表情归档原始双帧 GIF，消息只携带 JPEG 预览和原件句柄', async t => {
   const f = fixture(t, 'batch', { batchMaxMessages: 1, idleWakeMinutes: 0 });
-  const gif = Buffer.from('47494638396101000100800000000000ffffff21f904000a0000002c000000000100010000020244010021f904000a0000002c00000000010001000002024c01003b', 'hex');
+  const gif = doubleFrameGif;
   f.world.fetchBytes = async () => gif;
   const push = f.world.host.pushEvent;
   f.world.host.pushEvent = async (event: any, opts: any) => {
@@ -1608,6 +1610,8 @@ test('动画表情归档原始双帧 GIF，消息只携带 JPEG 预览和原件�
   assert.match(f.wakes()[0].text, /log:original\.gif/);
   assert.deepEqual(f.wakes()[0].blobs.map((b: any) => b.mime), ['image/jpeg']);
   assert.equal((await sharp(f.wakes()[0].blobs[0].bytes).metadata()).format, 'jpeg');
+  assert.equal((await sharp(f.wakes()[0].blobs[0].bytes).metadata()).width, 1);
+  assert.doesNotMatch(f.wakes()[0].text, /动图抽帧/);
 
   const webp = await sharp(gif, { animated: true }).webp().toBuffer();
   assert.equal(animationMime(webp), 'image/webp');
@@ -1617,6 +1621,110 @@ test('动画表情归档原始双帧 GIF，消息只携带 JPEG 预览和原件�
   assert.equal(animationMime(png), undefined);
   const animationControl = Buffer.from('000000086163544c0000000200000000f38d9370', 'hex');
   assert.equal(animationMime(Buffer.concat([png.subarray(0, 33), animationControl, png.subarray(33)])), 'image/apng');
+});
+
+test('动图理解缺少 FFmpeg 时回退首帧，保留原件，静态图按原样处理', async t => {
+  const f = fixture(t, 'passive');
+  f.config.vision.animationEnabled = true;
+  f.world.vision.ffmpeg = ['qq-final-no-such-ffmpeg-binary'];
+  const png = await sharp({ create: { width: 37, height: 46, channels: 3, background: 'red' } }).png().toBuffer();
+  f.world.fetchBytes = async (url: string) => url.endsWith('/1') ? doubleFrameGif : png;
+  await f.deliver(message(50, { message: [1, 2].map(id => ({ type: 'image', data: { url: 'https://example.com/' + id } })) }));
+  assert.deepEqual(f.events.find(e => e.type === 'qq.animation').blobs[0].bytes, doubleFrameGif);
+  const result = f.wakes()[0];
+  assert.doesNotMatch(result.text, /动图抽帧/);
+  assert.deepEqual(await Promise.all(result.blobs.map(async (b: any) => (await sharp(b.bytes).metadata()).width)), [1, 37]);
+});
+
+test('动图开关即时生效，FFmpeg 预览覆盖聊天、引用和转发，保留原图并按模型选格式', { skip: !process.env.QQ_TEST_FFMPEG }, async t => {
+  const f = fixture(t, 'passive', { asr: { mode: 'off', ffmpegPath: process.env.QQ_TEST_FFMPEG } });
+  assert.equal(f.world.vision.ffmpeg[0], process.env.QQ_TEST_FFMPEG);
+  assert.equal(f.config.vision.enabled, false);
+  assert.equal(f.config.vision.videoEnabled, false);
+  const sticker = { type: 'sticker', data: { url: 'https://gchat.qpic.cn/test.jpg' } };
+  f.world.fetchBytes = async () => doubleFrameGif;
+  f.config.vision.animationEnabled = true;
+  await f.deliver(message(60, { message: [sticker] }));
+  const check = async (result: any, format: string) => {
+    assert.match(result.text, /动图抽帧，共 2 帧.*左.*右/);
+    assert.equal(result.blobs.length, 1);
+    assert.equal(result.blobs[0].mime, 'image/' + format);
+    const { data, info } = await sharp(result.blobs[0].bytes).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+    assert.ok(info.width > info.height);
+    assert.ok(data[0] < 10 && data.at(-1)! > 245, '左侧第一帧黑，右侧末帧白');
+  };
+  await check(f.wakes()[0], 'jpeg');
+  assert.deepEqual(f.events.find(e => e.type === 'qq.animation').blobs[0].bytes, doubleFrameGif);
+  f.world.host.modelFacts.accepts = (mime: string) => mime === 'image/png';
+  const conv = f.world.ensureConv('group', 12345);
+  await check(await f.world.resolveQuoted(60, conv), 'png');
+  f.world.driver.getForwardMessages = async () => [{ sender: { nickname: '甲', user_id: 23456 }, content: [sticker] }];
+  await f.world.lookupForward('animation', conv, 61);
+  await check(f.events.find(e => e.type === 'qq.forward'), 'png');
+  f.config.vision.animationEnabled = false;
+  const still = await f.world.resolveQuoted(60, conv);
+  assert.equal((await sharp(still.blobs[0].bytes).metadata()).width, 1);
+});
+
+test('辅助视觉和主动重看都能按顺序看动图，主模型已经收到拼图时直接复用', { skip: !process.env.QQ_TEST_FFMPEG }, async t => {
+  const f = fixture(t, 'passive', { inputMinIntervalSec: 0, asr: { ffmpegPath: process.env.QQ_TEST_FFMPEG },
+    vision: { enabled: true, animationEnabled: true } });
+  const url = 'https://gchat.qpic.cn/anim';
+  const requests: any[] = [];
+  let downloads = 0;
+  f.world.vision.resolveModel = () => ({ endpoint: 'https://vision.example', model: 'test', apiKey: 'test' });
+  f.world.vision.fetchBytes = async () => { downloads++; return doubleFrameGif; };
+  f.world.fetchBytes = async () => { downloads++; return doubleFrameGif; };
+  t.mock.method(globalThis, 'fetch', async (_, init) => {
+    requests.push(JSON.parse(init.body).messages[0].content);
+    return Response.json({ choices: [{ message: { content: '黑色变为白色' } }] });
+  });
+  const send = async (id: number) => f.deliver(message(id, { message: [{ type: 'image', data: { url } }] }));
+  await send(62);
+  assert.equal(downloads, 1);
+  const body = requests[0];
+  assert.match(body[0].text, /共 2 帧.*动作和变化/);
+  assert.equal(body[1].image_url.url, 'data:image/jpeg;base64,' + Buffer.from(f.wakes()[0].blobs[0].bytes).toString('base64'));
+  f.world.vision.seen.clear();
+  f.world.host.modelFacts.accepts = () => false;
+  await send(63);
+  assert.equal(f.wakes().length, 2);
+  assert.match(f.wakes().at(-1).text, /黑色变为白色/);
+  assert.deepEqual(requests[1], body);
+  assert.equal(await f.world.vision.viewImage(url), '黑色变为白色');
+  assert.deepEqual(requests[2], body);
+  f.world.vision.ffmpeg = ['qq-final-no-such-ffmpeg-binary'];
+  await f.world.vision.viewImage(url);
+  assert.doesNotMatch(requests[3][0].text, /动图抽帧/);
+  const still = Buffer.from(requests[3][1].image_url.url.split(',')[1], 'base64');
+  assert.equal((await sharp(still).metadata()).width, 1);
+});
+
+test('真实 FFmpeg 等距抽取 6 帧包含首尾，支持 APNG 和动态 WebP', { skip: !process.env.QQ_TEST_FFMPEG }, async t => {
+  const { spawnSync } = await import('node:child_process');
+  const bin = process.env.QQ_TEST_FFMPEG!;
+  const f = fixture(t, 'passive', { asr: { ffmpegPath: bin }, vision: { animationEnabled: true } });
+  const raw = Buffer.concat(Array.from({length: 11}, (_, i) => Buffer.alloc(16 * 16 * 3, 22 * i)));
+  const gif = await sharp(raw, { raw: { width: 16, height: 16 * 11, channels: 3, pageHeight: 16 } })
+    .gif({ delay: Array(11).fill(80) }).toBuffer();
+  const sheet = await f.world.vision.previewAnimation(gif);
+  assert.match(sheet.hint, /共 6 帧/);
+  const {data, info} = await sharp(sheet.bytes).removeAlpha().raw().toBuffer({resolveWithObject: true});
+  for (let i = 0; i < 6; i++) {
+    const x = Math.floor(info.width * (i % 3 + 0.5) / 3);
+    const y = Math.floor(info.height * (Math.floor(i / 3) + 0.5) / 2);
+    assert.ok(Math.abs(data[(y * info.width + x) * 3] - 44 * i) < 10, '抽帧顺序 ' + i);
+  }
+  const apng = spawnSync(bin, ['-v', 'error', '-f', 'gif', '-i', 'pipe:0', '-f', 'apng', 'pipe:1'],
+    { input: doubleFrameGif, windowsHide: true });
+  assert.equal(apng.status, 0, apng.stderr.toString());
+  assert.match((await f.world.vision.previewAnimation(apng.stdout)).hint, /共 2 帧/);
+  const webp = await sharp(doubleFrameGif, { animated: true }).webp().toBuffer();
+  const supportsWebp = spawnSync(bin, ['-hide_banner', '-demuxers'], { windowsHide: true }).stdout.includes('webp_anim');
+  const preview = await f.world.vision.previewAnimation(webp);
+  if (supportsWebp) assert.match(preview.hint, /共 2 帧/);
+  else assert.equal(preview, null);
+  assert.equal(await f.world.vision.previewAnimation(await sharp(doubleFrameGif).gif().toBuffer()), null);
 });
 
 function voiceWav(sample = 1) {

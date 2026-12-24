@@ -114,6 +114,12 @@ test('四个面板用 Cortico 控件完成设置、诊断和事件查看', async
   assert.deepEqual(writes.at(-1).patch, {'worlds.qqbot.timezone':'Asia/Kathmandu'});
 
   await mount('sense');
+  select('button','辅助视觉').click(); await settle();
+  const animate = select('label', '动图理解').querySelector('input')!;
+  assert.equal(animate.checked, false);
+  assert.equal(animate.closest('[hidden], details:not([open])'), null);
+  animate.click(); await settle();
+  assert.deepEqual(writes.at(-1), {group: 'world:qqbot', patch: {'worlds.qqbot.vision.animationEnabled': true}});
   for (const [name, title, field] of [
     ['自动拆句', '无句末标点时按逗号分句', '逗号分句起始字数'],
     ['主动说话', '允许跳过主动聊天', '主动聊天提示词'],

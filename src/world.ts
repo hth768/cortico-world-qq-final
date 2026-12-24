@@ -8,6 +8,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync, readdirSync, openSync, statSync, appendFileSync, unlinkSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { animationMime, imageAttachments } from './image-attachments.ts';
+import type { AnimationSheet } from './animation.ts';
 import { avatarFile, listAvatarImages, readAvatarImage } from './avatar.ts';
 import { prepareVoiceFile } from './voice-file.ts';
 import sharp from 'sharp';
@@ -69,7 +70,7 @@ function isPublicFileUrl(raw: string): boolean {
   } catch { return false; }
 }
 import { type Conv, type OneBotMessage, type OneBotSegment, type QQIdentity, type QQSenderBrief } from './types.ts';
-import { Vision } from './vision.ts';
+import { Vision, type VisionPreview } from './vision.ts';
 import { VideoStore } from './video.ts';
 import { StickerStore } from './sticker.ts';
 import { ImageStore, type ImageMeta } from './image-store.ts';
@@ -283,7 +284,8 @@ export class QQWorld implements World {
     this.imageDirAbs = resolveConfiguredDir(this.config.imageDir, mediaRoot, join(mediaRoot, 'images'));
     this.fileDirAbs = resolveConfiguredDir(this.config.fileDir, mediaRoot, join(mediaRoot, 'files'));
     this.videoDirAbs = resolveConfiguredDir(this.config.vision.videoDir, mediaRoot, join(mediaRoot, 'videos'));
-    this.vision = new Vision(this.config.vision, consoleLogger());
+    this.vision = new Vision(this.config.vision, consoleLogger(), '', undefined, undefined,
+      buildFfmpegCandidates(this.config.asr.ffmpegPath, this.packageDir));
   }
 
   // ---- 生命周期 ----
@@ -433,7 +435,7 @@ export class QQWorld implements World {
       return m.ok ? { endpoint: m.endpoint, apiKey: m.apiKey, model: m.model } : null;
     }, (usage, model) => {
       this.host?.reportUsage(usage, { model, label: '辅助视觉' });
-    });
+    }, buildFfmpegCandidates(this.config.asr.ffmpegPath, this.packageDir));
     this.stickers = new StickerStore(
       this.stickerDirAbs || this.emojiDirAbs || join(this.dataDir || this.packageDir, 'emoji'),
       this.config.vision,
@@ -1921,17 +1923,24 @@ export class QQWorld implements World {
         this.recentImages.push({ url, conv: conv.address, at: Date.now() });
         if (this.recentImages.length > 50) this.recentImages.shift();
         const mime = this.config.deliverImageAttachments && this.previewMime(host);
+        let prepared: VisionPreview | undefined;
         if (mime) {
           const bytes = await this.fetchBytes(url);
           if (bytes) {
             text += await this.archiveAnimation(bytes, 'qq-image', conv, ev.message_id, ev.self_id ?? selfId, receiveMode);
-            try { blobs.push(...await imageAttachments(bytes, 'qq-image', mime)); }
-            catch (e) { text += '\n[图片解码失败，未能作为附件提供]'; this.log.warn('图片附件处理失败', { err: String(e) }); }
+            try {
+              const preview = await this.previewImage(bytes, 'qq-image', mime);
+              if (preview.sheet) text += '\n[' + preview.sheet.hint + ']';
+              if (this.config.vision.enabled && this.config.vision.animationEnabled && animationMime(bytes)) {
+                prepared = preview.sheet ?? preview.parts[0];
+              }
+              blobs.push(...preview.parts);
+            } catch (e) { text += '\n[图片解码失败，未能作为附件提供]'; this.log.warn('图片附件处理失败', { err: String(e) }); }
           }
         }
         if (this.config.vision.enabled && !this.host?.isPaused?.()) {
           try {
-            const descP = Promise.resolve(this.vision.register(url, Date.now() + 60_000));
+            const descP = Promise.resolve(this.vision.register(url, Date.now() + 60_000, prepared));
             const desc = await Promise.race([
               descP,
               new Promise<string | null>((res) => setTimeout(() => res(null), 2_500)),
@@ -2161,7 +2170,9 @@ export class QQWorld implements World {
           if (bytes) {
             text += await this.archiveAnimation(bytes, 'qq-quoted-image', conv, rid, selfId, receiveMode);
             try {
-              blobs.push(...await imageAttachments(bytes, 'qq-quoted-image', mime));
+              const preview = await this.previewImage(bytes, 'qq-quoted-image', mime);
+              if (preview.sheet) text += '\n[' + preview.sheet.hint + ']';
+              blobs.push(...preview.parts);
               attached = true;
             } catch (e) { this.log.warn('引用图片附件处理失败', { err: String(e) }); }
           }
@@ -2471,6 +2482,16 @@ export class QQWorld implements World {
     if (host.modelFacts.accepts('image/png')) return 'image/png';
   }
 
+  private async previewImage(bytes: Uint8Array, label: string, mime?: AnimationSheet['mime']) {
+    const sheet = this.config.vision.animationEnabled && !this.host?.isPaused?.()
+      ? await this.vision.previewAnimation(bytes, mime) : null;
+    if (sheet) {
+      const part = { name: label + '-frames', bytes: sheet.bytes, mime: sheet.mime, fallbackText: '[' + sheet.hint + ']' };
+      return { parts: [part], sheet };
+    }
+    return { parts: await imageAttachments(bytes, label, mime), sheet: undefined };
+  }
+
   private async archiveAnimation(
     bytes: Uint8Array, label: string, conv: Conv, messageId: string | number | undefined,
     selfId: number | undefined, receiveMode: string,
@@ -2536,19 +2557,20 @@ export class QQWorld implements World {
         const ref = await this.archiveAnimation(bytes, label, conv, messageId, selfId, receiveMode);
         if (ref) { marker += ref; budget.bytes -= bytes.byteLength; }
       };
-      const parts = await imageAttachments(bytes, label, mime);
+      const { parts, sheet } = await this.previewImage(bytes, label, mime);
       if (mime) {
         const size = parts.reduce((sum, part) => sum + part.bytes.byteLength, 0);
         if (size > budget.bytes) return marker + '（超出本卡片附件大小上限）';
         budget.bytes -= size;
         await archiveOriginal();
+        if (sheet) marker += '（' + sheet.hint + '）';
         for (const part of parts) blobs.push({ ...part, fallbackText: marker + part.fallbackText });
         return marker + `（附图 ${parts[0].name}${parts.length > 1 ? ` 起，共 ${parts.length} 幅，按从上到下顺序` : ''}）`;
       }
       await archiveOriginal();
       const descriptions: string[] = [];
       for (const part of parts) {
-        const desc = await this.vision.describeImageBytes(part.bytes, part.mime);
+        const desc = await this.vision.describeImageBytes(part.bytes, part.mime, sheet?.hint);
         descriptions.push(desc ? this.cleanVideoDescription(desc) : '未取得描述');
       }
       return marker + ' ' + descriptions.join(' / ');

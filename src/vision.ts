@@ -1,26 +1,35 @@
 import { downloadBytes } from './download.ts';
 import type { Logger } from 'cortico/core/types.ts';
 import type { QQWorldConfig } from './config.ts';
+import { animationSheet, type AnimationSheet } from './animation.ts';
+import { animationMime, imageAttachments } from './image-attachments.ts';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync, appendFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-/**
- * 被动视觉（可选，默认关闭）：下载图片并用 OpenAI 兼容端点（如 OpenRouter）VLM 描述。
- * 仅当 config.vision.enabled=true 时启用；失败时降级为占位，不阻塞事件。
- *
- * 与内置 qq 对齐的补强：
- * - 内容级去重（sha256 而非 url 摘要），并把去重表持久化到 dataDir，跨重启仍生效；
- * - 每次调用写用量归账（digest / 字节数 / 是否成功 / 耗时）到 <dataDir>/vision-accounting.jsonl；
- * - 暴露 viewImage()，供 qq_view_image 工具主动重看某张图。
- */
+export interface VisionPreview {
+  bytes: Uint8Array;
+  mime: string;
+  hint?: string;
+}
+
+interface ImageJob {
+  url: string;
+  expireAt: number;
+  preview?: VisionPreview;
+  resolve: (s: string | null) => void;
+}
+
+/** 动图预览可单独使用。辅助视觉按内容去重并记录模型用量，主动重看时绕过去重。 */
 export class Vision {
   private readonly cfg: QQWorldConfig['vision'];
   private readonly log: Logger;
   /** sha256 -> 上次成功描述的时间（内容级去重，跨重启持久化）。 */
   private readonly seen = new Map<string, number>();
   private inflight = 0;
-  private readonly queue: Array<{ url: string; expireAt: number; resolve: (s: string | null) => void }> = [];
+  private readonly queue: ImageJob[] = [];
+  private readonly ffmpeg: string[];
+  private extracting = 0;
   private readonly dataDir: string;
   private readonly seenFile: string;
   private saveTimer: ReturnType<typeof setTimeout> | undefined;
@@ -50,8 +59,10 @@ export class Vision {
       cacheHitTokens: number;
       cacheMissTokens: number;
     }, model: string) => void,
+    ffmpeg: string[] = ['ffmpeg'],
   ) {
     this.cfg = cfg;
+    this.ffmpeg = ffmpeg;
     this.log = log.child('vision');
     this.dataDir = dataDir;
     this.seenFile = dataDir ? join(dataDir, 'vision-seen.json') : '';
@@ -60,12 +71,37 @@ export class Vision {
     this.loadSeen();
   }
 
-  /** 注册一张待描述图片；并发已满则立即返回 null（本轮先不描述）。 */
-  register(url: string, expireAt: number): Promise<string | null> | null {
+  /** 主模型与辅助视觉共用的动图预览，独立于辅助模型开关。 */
+  async previewAnimation(bytes: Uint8Array, mime?: AnimationSheet['mime']): Promise<AnimationSheet | null> {
+    if (!this.cfg.animationEnabled || this.extracting >= this.cfg.maxConcurrent) return null;
+    this.extracting++;
+    try {
+      return await animationSheet(bytes, this.ffmpeg, mime);
+    } catch (err) {
+      this.log.warn('动图抽帧失败，沿用静态预览', { err: String(err) });
+      return null;
+    } finally {
+      this.extracting--;
+    }
+  }
+
+  /** 仅使用辅助视觉时也按相同顺序看动图，抽帧失败则提供合法的静态 JPEG。 */
+  private async loadPreview(url: string): Promise<VisionPreview | null> {
+    const bytes = await this.fetchBytes(url);
+    if (!bytes) return null;
+    if (!this.cfg.animationEnabled || !animationMime(bytes)) return { bytes, mime: 'image/jpeg' };
+    const sheet = await this.previewAnimation(bytes);
+    if (sheet) return sheet;
+    try { return (await imageAttachments(bytes, 'qq-image'))[0] ?? null; }
+    catch { return null; }
+  }
+
+  /** 注册一张待描述图片；已有预览时复用，避免重复下载和抽帧。 */
+  register(url: string, expireAt: number, preview?: VisionPreview): Promise<string | null> | null {
     if (!this.cfg.enabled) return null;
     if (this.inflight >= this.cfg.maxConcurrent) return null;
     return new Promise<string | null>((resolve) => {
-      this.queue.push({ url, expireAt, resolve });
+      this.queue.push({ url, expireAt, resolve, preview });
       this.pump();
     });
   }
@@ -81,21 +117,22 @@ export class Vision {
     });
   }
 
-  private async process(job: { url: string; expireAt: number; resolve: (s: string | null) => void }): Promise<void> {
+  private async process(job: ImageJob): Promise<void> {
     const t0 = Date.now();
     try {
-      const bytes = await this.fetchBytes(job.url);
-      if (!bytes) {
+      const preview = job.preview ?? await this.loadPreview(job.url);
+      if (!preview) {
         this.account('', 0, false, Date.now() - t0);
         return job.resolve(null);
       }
+      const { bytes, mime, hint } = preview;
       const sha = createHash('sha256').update(bytes).digest('hex');
       const prev = this.seen.get(sha);
       if (prev !== undefined && Date.now() - prev < 6 * 3600_000) {
         this.account(sha, bytes.length, false, Date.now() - t0); // 内容去重：同图 6h 内不再算一次
         return job.resolve(null);
       }
-      const desc = await this.describe(bytes);
+      const desc = await this.describe(bytes, mime, hint);
       if (desc) {
         this.seen.set(sha, Date.now());
         this.saveSeenDebounced();
@@ -111,22 +148,23 @@ export class Vision {
   /** 主动重看一张图片（qq_view_image 用）：绕过去重，重新向 VLM 取描述。 */
   async viewImage(url: string): Promise<string | null> {
     const t0 = Date.now();
-    const bytes = await this.fetchBytes(url);
-    if (!bytes) {
+    const preview = await this.loadPreview(url);
+    if (!preview) {
       this.account('', 0, false, Date.now() - t0);
       return null;
     }
+    const { bytes, mime, hint } = preview;
     const sha = createHash('sha256').update(bytes).digest('hex');
-    const desc = await this.describe(bytes);
+    const desc = await this.describe(bytes, mime, hint);
     this.account(sha, bytes.length, !!desc, Date.now() - t0);
     return desc;
   }
 
   /** 供视频抽帧等本地生成的图片走同一套辅助视觉模型；不接收外部 URL。 */
-  async describeImageBytes(bytes: Uint8Array, mime = 'image/png'): Promise<string | null> {
+  async describeImageBytes(bytes: Uint8Array, mime = 'image/png', hint?: string): Promise<string | null> {
     if (!this.cfg.enabled || !bytes.length) return null;
     const t0 = Date.now();
-    const desc = await this.describe(bytes, mime);
+    const desc = await this.describe(bytes, mime, hint);
     this.account(createHash('sha256').update(bytes).digest('hex'), bytes.length, !!desc, Date.now() - t0);
     return desc;
   }
@@ -176,7 +214,7 @@ export class Vision {
     return downloadBytes(url, this.cfg.maxBytes, this.cfg.timeoutMs);
   }
 
-  private async describe(bytes: Uint8Array, mime = 'image/jpeg'): Promise<string | null> {
+  private async describe(bytes: Uint8Array, mime = 'image/jpeg', hint?: string): Promise<string | null> {
     // 模型来源一律走注入的解析器（由 QQWorld 经框架 ctx.secret() 解析密钥）。
     // 曾在这里直查 process.env，认证评审（#104）要求收敛到框架密钥读取器。
     const injected = this.resolveModel?.();
@@ -209,7 +247,7 @@ export class Vision {
             {
               role: 'user',
               content: [
-                { type: 'text', text: '用一句话简要描述这张图片里的关键内容，用于群聊上下文。' },
+                { type: 'text', text: hint ? hint + '。用一句话描述连续画面中的动作和变化。' : '用一句话简要描述这张图片里的关键内容，用于群聊上下文。' },
                 { type: 'image_url', image_url: { url: `data:${mime};base64,${base64}` } },
               ],
             },

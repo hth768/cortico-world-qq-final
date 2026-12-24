@@ -147,6 +147,7 @@ Cortico 的 **QQ（OneBot v11 / NapCat）** World 扩展。以 `fat-fish` 仓库
 | `imageTransport` | `auto` | 图片/表情包发送方式：`auto` 按协议端地址判断，远程 NapCat/SnowLuma 自动用 `base64://`；也可强制 `path` 或 `base64` |
 | `vision.enabled` | `false` | 辅助视觉：用另一个 VLM 描述图片。主模型本身能看图时不必开（两条路会重复花钱） |
 | `vision.endpoint` / `vision.apiKeySecret` / `vision.model` | `""` | 开启辅助视觉后**三项必填**。密钥只写名字（如 `DEEPSEEK_API_KEY`），值放在部署密钥库（.env）里，由框架 `secret()` 读取 |
+| `vision.animationEnabled` | `false` | 动图理解。开关保存后立即生效，从动图中最多抽取 6 帧，按时间顺序拼成一张预览图 |
 | `vision.videoEnabled` | `false` | 视频理解开关；开启后把收到的视频保存到独立 `videoDir`，用 ASR 配置里的 ffmpeg 抽帧拼图 |
 | `vision.videoDir` | `videos` | 视频文件目录（相对部署数据目录或绝对路径）；文件名由内容哈希生成，不保存来源 URL |
 | `vision.videoFrameIntervalSec` | `1` | 视频抽帧间隔，单位秒，默认一秒一帧；先裁剪到当前时间窗再抽帧，避免画面与声音错位 |
@@ -541,7 +542,9 @@ npm 安装包以 `dist/index.js` 为入口，并附带对应版本的 `src/` 源
 - **合并转发消息（不伪造身份）**：`qq_forward_by_id` 工具可按消息编号把本 bot 已接收/发出的多条消息合成**一张**合并转发卡片发出（卡片由本 bot 发出，node 身份只能是 bot 自己；卡片内每条消息用文本标注原始发送者昵称+QQ号并保留原文内容，不伪造任何身份）。需先开启设置 `worlds.qqbot.forwardByMessageId`（默认关闭），且仅能转发本 bot 本地记录内、属于目标会话的消息编号；依赖 OneBot 的 `send_forward_msg` 与 `get_msg`（NapCat/Lagrange/SnowLuma 等主流 OneBot v11 实现大多支持）。受 OneBot 限制，合并卡片无法把 node 身份设成原始发送者，故用「文本标注来源」保留出处。
 - 群成员名片为空时尝试补一次 `get_group_member_info`，但离线名片仍以 NapCat 推送为准。
 - 接收引用时只读取当前账号、当前会话的本地原文。每个插件实例在内存中保留最近 2000 条快照，单条最多 4000 字和 8 张图片引用。原文缺失、编号冲突、重启或引用超时会显示“原消息不可用”。`replyMaxGapSec` 默认 600 秒，设为 0 可取消时间限制。
-- 开启图片附件后，接收 GIF、动画 WebP 和 APNG 时会归档原件。聊天、引用和转发正文带原件 blob 句柄，支持看图的主模型同时收到静态预览。转发卡片受现有附件大小限制。
+- 开启图片附件后，接收 GIF、动态 WebP 和 APNG 时会归档原件。聊天、引用和转发正文带原件 blob 句柄，转发卡片受现有附件大小限制。
+- 在「感知与行动 → 辅助视觉」打开「动图理解」，可让模型看到动图的变化。扩展保留首尾画面，最多等距抽取 6 帧，从左到右、从上到下拼成一张图。主模型能识图时只需保留「主模型识图」，无需开启辅助视觉、视频理解或语音。使用辅助视觉时也会按相同顺序描述动作。
+- 动图和视频共用「语音收发」里的「ffmpeg 路径」（`asr.ffmpegPath`）。系统 PATH 中有 FFmpeg 时可留空。切换动图理解立即生效，修改 FFmpeg 路径后需重启。未开启、缺少解码器、超出处理上限或抽帧失败时沿用静态预览。动态 WebP 需要支持 `webp_anim` 的 FFmpeg。
 - 表情包图片通过 `[表情包:文件名]` 发送，文件需放在 `emojiDir` 配置目录（默认 `<dataDir>/emoji`）。文件名会先精确匹配；漏写或写错 `.gif`/`.png`/`.jpg`/`.jpeg`/`.webp` 扩展名时会自动尝试修正，先查收藏目录，再查表情包目录；仍找不到则整条不发送，回执和日志提示原因。
 - 远程协议端（NapCat/SnowLuma 不在桌宠本机）发送表情包或图片时，`imageTransport=auto` 会把本地文件内联为 `base64://`，避免协议端因无法读取桌面端路径而报 `ENOENT`；同机部署可继续使用本地路径。
 - 中文表情名（如 `[旺柴]`/`[笑哭]`）按 fat-fish 的 `FACE_MAP` 映射到 face id；未知方括号文本原样保留。
