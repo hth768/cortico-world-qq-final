@@ -100,6 +100,9 @@ interface State {
   lastSent: number;
   lastPrompted?: number;
   lastGroupSpeechAt?: number;
+  lastPrivateActivity?: number;
+  lastSkipped?: number;
+  skips?: number;
   unreplied: number;
   firstMessageSent: boolean;
 }
@@ -112,14 +115,14 @@ export class ProactiveSpeaker {
   private readonly routine: RoutineConfig;
   private readonly selfName: string;
   private readonly requestSpeech: ProactiveSpeakerOptions['requestSpeech'];
-  private readonly pending = new Map<string, { id: string; at: number; delivered: boolean }>();
+  private readonly pending = new Map<string, { id: string; at: number; delivered: boolean; backoff: boolean }>();
 
   private readonly states = new Map<string, State>();
   private readonly recent: string[] = [];
   private dailyCount = 0;
   private day = '';
   private lastRoutineSegment: 'sleep' | 'lazy' | 'active' | '' = '';
-  private timer?: ReturnType<typeof setInterval>;
+  private timer?: ReturnType<typeof setTimeout>;
   private readonly scheduleKey = 'proactive-state.json';
 
   constructor(opts: ProactiveSpeakerOptions) {
@@ -135,27 +138,49 @@ export class ProactiveSpeaker {
 
   start(): void {
     if (this.timer) return;
-    const sec = Math.max(5, this.cfg.tickSec || 30);
-    this.timer = setInterval(() => this.tick().catch((e) => this.log.error('tick error', e)), sec * 1000);
-    this.log.info('started', { tickSec: sec });
+    const schedule = () => {
+      const timer = setTimeout(async () => {
+        try { await this.tick(); }
+        catch (e) { this.log.error('tick error', e); }
+        finally { if (this.timer === timer) schedule(); }
+      }, Math.max(5, this.cfg.tickSec) * 1000);
+      this.timer = timer;
+    };
+    schedule();
+    this.log.info('started', { tickSec: this.cfg.tickSec });
   }
 
   stop(): void {
     if (this.timer) {
-      clearInterval(this.timer);
+      clearTimeout(this.timer);
       this.timer = undefined;
     }
   }
 
-  noteGroupSpeech(address: string): void {
-    if (!address.startsWith('group:')) return;
-    this.ensure(address).lastGroupSpeechAt = this.now();
+  private resetSkips(address: string, s: State): void {
+    delete s.lastSkipped;
+    delete s.skips;
+    const item = this.pending.get(address);
+    if (item) item.backoff = false;
+  }
+
+  noteSpeech(address: string): void {
+    const s = this.ensure(address);
+    if (address.startsWith('group:')) s.lastGroupSpeechAt = this.now();
+    else s.lastPrivateActivity = this.now();
+    this.resetSkips(address, s);
     this.save();
   }
 
   notifyReply(address: string): void {
-    const s = this.states.get(address);
-    if (s) s.unreplied = 0;
+    const isPrivate = address.startsWith('private:');
+    const s = isPrivate && this.cfg.enabled ? this.ensure(address) : this.states.get(address);
+    if (!s) return;
+    s.unreplied = 0;
+    if (isPrivate) {
+      s.lastPrivateActivity = this.now();
+      this.resetSkips(address, s);
+    }
     this.save();
   }
 
@@ -236,9 +261,17 @@ export class ProactiveSpeaker {
   }
 
   endTurn(): void {
+    let changed = false;
     for (const [address, item] of this.pending) {
-      if (item.delivered) this.pending.delete(address);
+      if (!item.delivered) continue;
+      this.pending.delete(address);
+      if (!item.backoff || !this.cfg.skipCooldownMin) continue;
+      const s = this.ensure(address);
+      s.skips = Math.min(4, (s.skips ?? 0) + 1);
+      s.lastSkipped = this.now();
+      changed = true;
     }
+    if (changed) this.save();
   }
 
   confirm(address: string): void {
@@ -247,6 +280,7 @@ export class ProactiveSpeaker {
     this.isDayRolled();
     const s = this.ensure(address);
     s.lastSent = this.now();
+    this.resetSkips(address, s);
     s.unreplied += 1;
     s.firstMessageSent = true;
     this.dailyCount += 1;
@@ -254,7 +288,7 @@ export class ProactiveSpeaker {
     this.save();
   }
 
-  private canSpeak(t: ProactiveTarget): boolean {
+  private canSpeak(t: ProactiveTarget, manual = false): boolean {
     if (!this.cfg.enabled) return false;
     this.isDayRolled();
     const now = this.now();
@@ -263,6 +297,13 @@ export class ProactiveSpeaker {
     if (t.kind === 'group' && this.cfg.minGapMin > 0 && s.lastGroupSpeechAt !== undefined
       && now - s.lastGroupSpeechAt < this.cfg.minGapMin * 60_000) return false;
     if (now - Math.max(s.lastSent, s.lastPrompted ?? 0) < cd * 1000) return false;
+    if (!manual) {
+      if (t.kind === 'private' && s.lastPrivateActivity !== undefined && now - s.lastPrivateActivity < cd * 1000) return false;
+      if (s.lastSkipped !== undefined && s.skips && this.cfg.allowSkip) {
+        const wait = this.cfg.skipCooldownMin * 60_000 * 2 ** (s.skips - 1);
+        if (now - s.lastSkipped < wait) return false;
+      }
+    }
     // 旧宿主可能没有投递回调，避免永久占住配额。
     for (const [address, item] of this.pending) {
       if (!item.delivered && now - item.at >= 15 * 60_000) this.pending.delete(address);
@@ -273,21 +314,21 @@ export class ProactiveSpeaker {
     return true;
   }
 
-  private pick(): ProactiveTarget | null {
+  private pick(manual = false): ProactiveTarget | null {
     const targets = this.getTargets().filter((t) => {
       if (this.cfg.mode === 'private') return t.kind === 'private';
       if (this.cfg.mode === 'group') return t.kind === 'group';
       return true;
-    }).filter((t) => this.usable(t) && this.canSpeak(t));
+    }).filter((t) => this.usable(t) && this.canSpeak(t, manual));
     if (!targets.length) return null;
     const now = this.now();
     const scored = targets.map((t) => {
       const s = this.ensure(t.address);
       const age = now - s.lastSent;
       const cd = t.kind === 'group' ? this.cfg.groupCooldownSec : this.cfg.privateCooldownSec;
-      const warm = !s.firstMessageSent;
+      const warm = !s.firstMessageSent && s.lastPrompted == null;
       const p = warm ? this.cfg.warmupChance : this.cfg.stableChancePerTick;
-      return { t, score: Math.min(1, age / (cd * 1000)) * p + (s.unreplied > 0 ? 0.15 : 0) };
+      return { t, score: (cd ? Math.min(1, age / (cd * 1000)) : 1) * p + (s.unreplied > 0 ? 0.15 : 0) };
     });
     // 按分数随机选一个（偏向冷却久 + 未回复）
     scored.sort((a, b) => b.score - a.score);
@@ -318,16 +359,16 @@ export class ProactiveSpeaker {
     }
     this.isDayRolled();
     if (this.cfg.dailyQuota > 0 && this.dailyCount >= this.cfg.dailyQuota) return;
-    const chance = this.anyFirstMessageSent() ? this.cfg.stableChancePerTick : this.cfg.warmupChance;
-    if (Math.random() > chance) return;
+    const chance = this.hasPrompted() ? this.cfg.stableChancePerTick : this.cfg.warmupChance;
+    if (Math.random() >= chance) return;
     const target = this.pick();
     if (!target) return;
     if (!this.canSpeak(target)) return;
     this.emit(target, false);
   }
 
-  private anyFirstMessageSent(): boolean {
-    for (const s of this.states.values()) if (s.firstMessageSent) return true;
+  private hasPrompted(): boolean {
+    for (const s of this.states.values()) if (s.lastPrompted != null || s.firstMessageSent) return true;
     return false;
   }
 
@@ -340,7 +381,8 @@ export class ProactiveSpeaker {
     const at = this.now();
     const id = randomUUID();
     this.ensure(t.address).lastPrompted = at;
-    this.pending.set(t.address, { id, at, delivered: false });
+    this.pending.set(t.address, { id, at, delivered: false, backoff: !forced && this.cfg.allowSkip });
+    this.save();
     this.requestSpeech(t, this.buildNudge(t, forced), id);
     this.log.info('已请求主模型主动发送', { address: t.address });
     return true;
@@ -378,11 +420,11 @@ export class ProactiveSpeaker {
       t = this.getTargets().find((x) => x.address === addr) ?? null;
       if (!t) return `（找不到地址为 ${addr} 的监听会话；只会从监听列表里挑）`;
     } else {
-      t = target ?? this.pick();
+      t = target ?? this.pick(true);
     }
     if (!t) return '（没有可选的目标会话，或当前不满足发言条件）';
     if (!this.usable(t)) return `（${this.label(t)} 缺少名字/号码/地址，不触发主动说话）`;
-    if (!this.canSpeak(t)) return `（${this.label(t)} 当前不满足发言条件/冷却/配额）`;
+    if (!this.canSpeak(t, true)) return `（${this.label(t)} 当前不满足发言条件/冷却/配额）`;
     this.emit(t, true);
     return `已请主模型生成并向 ${this.label(t)} 发送一条主动消息（内容由主模型决定）。`;
   }

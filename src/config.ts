@@ -202,6 +202,9 @@ export interface QQWorldConfig {
     timeoutMs: number;
     /** 将收到的动画按帧序拼成一张预览图。 */
     animationEnabled: boolean;
+    animationMode: 'keyframes' | 'full';
+    animationFramesPerSheet: number;
+    animationMaxFrames: number;
     /** 是否自动下载并理解收到的视频。 */
     videoEnabled: boolean;
     /** 视频文件目录（相对部署数据目录或绝对路径）。 */
@@ -240,6 +243,7 @@ export interface QQWorldConfig {
     warmupChance: number;
     privateCooldownSec: number;
     groupCooldownSec: number;
+    skipCooldownMin: number;
     minGapMin: number;
     unrepliedThreshold: number;
     silentHours: number;
@@ -484,6 +488,9 @@ export const QQ_DEFAULTS: QQWorldConfig = {
     maxBytes: 8_000_000,
     timeoutMs: 30000,
     animationEnabled: false,
+    animationMode: 'keyframes',
+    animationFramesPerSheet: 6,
+    animationMaxFrames: 60,
     videoEnabled: false,
     videoDir: 'videos',
     videoFrameIntervalSec: 1,
@@ -506,8 +513,9 @@ export const QQ_DEFAULTS: QQWorldConfig = {
     warmupMin: 2,
     stableChancePerTick: 0.2,
     warmupChance: 0.7,
-    privateCooldownSec: 120,
+    privateCooldownSec: 1800,
     groupCooldownSec: 20,
+    skipCooldownMin: 30,
     minGapMin: 30,
     unrepliedThreshold: 3,
     silentHours: 6,
@@ -777,7 +785,10 @@ export const QQ_CONFIG_GROUP: ConfigGroup = {
             'worlds.qqbot.vision.endpoint': { type: 'string', title: '辅助视觉·模型地址', 'x-hot': false, description: 'VLM 的 OpenAI 兼容地址（如 https://api.deepseek.com/v1）。开启辅助视觉后必填。' },
       'worlds.qqbot.vision.apiKeySecret': { type: 'string', title: '辅助视觉·密钥名', 'x-hot': false, description: '密钥在密钥库（部署 .env）里的名字，如 DEEPSEEK_API_KEY；值由框架 secret() 读取，不写在本插件里。开启辅助视觉后必填。' },
 'worlds.qqbot.vision.model': { type: 'string', title: 'VLM 模型', 'x-hot': false, description: '描述图片用的视觉模型名。开启辅助视觉后必填。' },
-      'worlds.qqbot.vision.animationEnabled': { type: 'boolean', title: '动图理解', 'x-hot': true, description: '用「语音收发」设置的 FFmpeg 从 GIF、动态 WebP 和 APNG 中最多抽取 6 帧，按顺序拼成一张图。主模型识图和辅助视觉均可使用，抽帧失败时沿用静态预览。默认关闭。' },
+      'worlds.qqbot.vision.animationEnabled': { type: 'boolean', title: '动图理解', 'x-hot': true, description: '用「语音收发」设置的 FFmpeg 处理 GIF、动态 WebP 和 APNG。主模型识图和辅助视觉均可使用，抽帧失败时沿用静态预览。默认关闭。' },
+      'worlds.qqbot.vision.animationMode': { type: 'string', enum: ['keyframes', 'full'], title: '动图识别模式', 'x-hot': true, description: '关键帧模式保留首尾和变化明显的画面，生成一张拼图。完整模式按帧序生成多张拼图，可能增加视觉用量。' },
+      'worlds.qqbot.vision.animationFramesPerSheet': { type: 'integer', minimum: 2, maximum: 12, title: '每张拼图最多帧数', 'x-hot': true, description: '范围 2～12，默认 6。关键帧模式下也是整张动图的抽帧数量上限，设为 2 时只看首尾。' },
+      'worlds.qqbot.vision.animationMaxFrames': { type: 'integer', minimum: 2, maximum: 120, title: '完整模式帧数上限', 'x-hot': true, description: '范围 2～120，默认 60。超过上限时从整段选择关键帧，消息中注明实际抽帧数。' },
       'worlds.qqbot.vision.videoEnabled': { type: 'boolean', title: '视频理解', 'x-hot': false, description: '开启后自动下载收到的视频，使用 ASR 配置里的 ffmpeg 抽帧拼图；主模型支持图片时直接附图，否则尝试辅助视觉模型。' },
       'worlds.qqbot.vision.videoDir': { type: 'string', title: '视频文件目录', 'x-hot': false, description: '收到的视频保存目录（相对部署数据目录或绝对路径），默认 videos；只保存内容哈希文件名，不保存来源地址。' },
       'worlds.qqbot.vision.videoFrameIntervalSec': { type: 'number', title: '视频抽帧间隔(秒)', minimum: 0.1, maximum: 3600, 'x-hot': false, description: '视频理解时每隔多少秒取一帧，默认 1 秒一帧。' },
@@ -804,6 +815,12 @@ export const QQ_CONFIG_GROUP: ConfigGroup = {
         description: 'private=仅私聊；group=仅群；both=都主动。',
       },
       'worlds.qqbot.proactive.dailyQuota': { type: 'integer', title: '每日上限', minimum: 0, maximum: 200, 'x-hot': true, description: '每日主动消息条数上限（0=不限）。' },
+      'worlds.qqbot.proactive.privateCooldownSec': { type: 'integer', title: '私聊冷却（秒）', minimum: 0, 'x-hot': true, description: '默认 1800 秒。每次私聊收发或主动提醒后，该会话在冷却期内不会再触发自动提醒。' },
+      'worlds.qqbot.proactive.groupCooldownSec': { type: 'integer', title: '群聊冷却（秒）', minimum: 0, 'x-hot': true, description: '同一群两次主动提醒的最短间隔，默认 20 秒。另受群内发言间隔限制。' },
+      'worlds.qqbot.proactive.skipCooldownMin': { type: 'integer', title: '跳过后等待（分钟）', minimum: 0, maximum: 1440, 'x-hot': true, description: '自动提醒后本轮未发送时生效。默认依次等待 30、60、120、240 分钟，最多为初始值的 8 倍。与普通冷却取较长者。0 表示关闭额外等待。' },
+      'worlds.qqbot.proactive.tickSec': { type: 'integer', title: '轮询间隔（秒）', minimum: 5, maximum: 86400, 'x-hot': true, description: '后台检查是否需要主动聊天，默认每 45 秒一次。更改在下次检查后生效。' },
+      'worlds.qqbot.proactive.warmupChance': { type: 'number', title: '首次提醒概率（0～1）', minimum: 0, maximum: 1, 'x-hot': true, description: '第一次主动提醒前，每轮检查的触发概率，默认 0.7。跳过后也会转入常规概率。' },
+      'worlds.qqbot.proactive.stableChancePerTick': { type: 'number', title: '常规提醒概率（0～1）', minimum: 0, maximum: 1, 'x-hot': true, description: '首次提醒后，每轮检查的触发概率，默认 0.2 即 20%。0 表示停止后续自动提醒。' },
       'worlds.qqbot.proactive.minGapMin': { type: 'integer', title: '群内发言后多久可主动冒泡（分钟）', minimum: 0, 'x-hot': true, description: '从机器人在该群最近一次成功发言算起。间隔内跳过该群，不唤醒模型、不占主动配额。0 表示关闭此限制。' },
       'worlds.qqbot.qzone.enabled': { type: 'boolean', title: 'QQ空间动态', 'x-hot': false, description: '开启后可在 QQ 空间发动态、自动冒泡、回复评论。需重启生效。' },
       'worlds.qqbot.qzone.postPrompt': { type: 'string', title: '发说说提示词', 'x-hot': true, description: '自定义自动提醒时的选题和表达风格，留空使用内置提示。不影响手动发帖和评论。' },
@@ -1126,6 +1143,11 @@ export function normalizeConfig(raw: QQConfigSection): QQWorldConfig {
   if (typeof vi.maxBytes !== 'number' || vi.maxBytes < 1) vi.maxBytes = QQ_DEFAULTS.vision.maxBytes;
   if (typeof vi.timeoutMs !== 'number' || vi.timeoutMs < 1000) vi.timeoutMs = QQ_DEFAULTS.vision.timeoutMs;
   if (typeof vi.animationEnabled !== 'boolean') vi.animationEnabled = false;
+  if (vi.animationMode !== 'full') vi.animationMode = 'keyframes';
+  for (const key of ['animationFramesPerSheet', 'animationMaxFrames'] as const) {
+    const v = vi[key];
+    if (typeof v !== 'number' || !Number.isInteger(v) || v < 2 || v > (key === 'animationFramesPerSheet' ? 12 : 120)) vi[key] = QQ_DEFAULTS.vision[key];
+  }
   if (typeof vi.videoEnabled !== 'boolean') vi.videoEnabled = false;
   if (typeof vi.videoDir !== 'string' || !vi.videoDir) vi.videoDir = QQ_DEFAULTS.vision.videoDir;
   if (typeof vi.videoFrameIntervalSec !== 'number' || vi.videoFrameIntervalSec < 0.1) vi.videoFrameIntervalSec = QQ_DEFAULTS.vision.videoFrameIntervalSec;
@@ -1147,12 +1169,16 @@ export function normalizeConfig(raw: QQConfigSection): QQWorldConfig {
   const p = c.proactive as Record<string, unknown>;
   if (typeof p.enabled !== 'boolean') p.enabled = false;
   if (p.mode !== 'private' && p.mode !== 'group' && p.mode !== 'both') p.mode = 'private';
-  if (typeof p.tickSec !== 'number') p.tickSec = QQ_DEFAULTS.proactive.tickSec;
+  if (typeof p.tickSec !== 'number' || !Number.isInteger(p.tickSec) || p.tickSec < 5 || p.tickSec > 86400) p.tickSec = QQ_DEFAULTS.proactive.tickSec;
   if (typeof p.warmupMin !== 'number') p.warmupMin = QQ_DEFAULTS.proactive.warmupMin;
-  if (typeof p.stableChancePerTick !== 'number') p.stableChancePerTick = QQ_DEFAULTS.proactive.stableChancePerTick;
-  if (typeof p.warmupChance !== 'number') p.warmupChance = QQ_DEFAULTS.proactive.warmupChance;
-  if (typeof p.privateCooldownSec !== 'number') p.privateCooldownSec = QQ_DEFAULTS.proactive.privateCooldownSec;
-  if (typeof p.groupCooldownSec !== 'number') p.groupCooldownSec = QQ_DEFAULTS.proactive.groupCooldownSec;
+  for (const key of ['warmupChance', 'stableChancePerTick'] as const) {
+    const v = p[key];
+    if (typeof v !== 'number' || !(v >= 0 && v <= 1)) p[key] = QQ_DEFAULTS.proactive[key];
+  }
+  for (const key of ['privateCooldownSec', 'groupCooldownSec', 'skipCooldownMin'] as const) {
+    const v = p[key];
+    if (typeof v !== 'number' || !Number.isSafeInteger(v) || v < 0 || (key === 'skipCooldownMin' && v > 1440)) p[key] = QQ_DEFAULTS.proactive[key];
+  }
   if (typeof p.minGapMin !== 'number' || !Number.isSafeInteger(p.minGapMin) || p.minGapMin < 0) p.minGapMin = QQ_DEFAULTS.proactive.minGapMin;
   if (typeof p.unrepliedThreshold !== 'number') p.unrepliedThreshold = QQ_DEFAULTS.proactive.unrepliedThreshold;
   if (typeof p.silentHours !== 'number') p.silentHours = QQ_DEFAULTS.proactive.silentHours;

@@ -120,6 +120,18 @@ test('四个面板用 Cortico 控件完成设置、诊断和事件查看', async
   assert.equal(animate.closest('[hidden], details:not([open])'), null);
   animate.click(); await settle();
   assert.deepEqual(writes.at(-1), {group: 'world:qqbot', patch: {'worlds.qqbot.vision.animationEnabled': true}});
+  const animBlock = animate.closest('.sense-master')!;
+  const animMode = animBlock.querySelector('select')!;
+  assert.equal(animMode.value, 'keyframes');
+  const [perSheet, frameLimit] = animBlock.querySelectorAll('input[type=number]');
+  assert.ok(frameLimit.closest('[hidden]'));
+  change(animMode, 'full'); await settle();
+  assert.deepEqual(writes.at(-1).patch, {'worlds.qqbot.vision.animationMode':'full'});
+  assert.equal(frameLimit.closest('[hidden]'), null);
+  change(perSheet, '8'); await settle();
+  assert.deepEqual(writes.at(-1).patch, {'worlds.qqbot.vision.animationFramesPerSheet':8});
+  change(frameLimit, '90'); await settle();
+  assert.deepEqual(writes.at(-1).patch, {'worlds.qqbot.vision.animationMaxFrames':90});
   for (const [name, title, field] of [
     ['自动拆句', '无句末标点时按逗号分句', '逗号分句起始字数'],
     ['主动说话', '允许跳过主动聊天', '主动聊天提示词'],
@@ -128,6 +140,14 @@ test('四个面板用 Cortico 控件完成设置、诊断和事件查看', async
     select('button', name).click(); await settle();
     assert.ok(root.textContent.includes(title), title);
     assert.ok(root.textContent.includes(field), field);
+    if (name === '主动说话') {
+      for (const label of ['轮询间隔', '首次提醒概率', '常规提醒概率', '私聊冷却', '群聊冷却', '跳过后等待']) {
+        assert.ok(root.textContent.includes(label), label);
+      }
+      const chance = [...root.querySelectorAll('input[type=number]')].find(e => e.value === '0.2')!;
+      change(chance, '0.15'); await settle();
+      assert.deepEqual(writes.at(-1).patch, { 'worlds.qqbot.proactive.stableChancePerTick': 0.15 });
+    }
   }
   select('button','语音收发').click(); await settle();
   assert.match(root.textContent, /语音发送失败时/);

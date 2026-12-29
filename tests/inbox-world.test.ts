@@ -563,13 +563,14 @@ test('群内成功发送后，冒泡按群跳过且不扣配额，冷却跨重�
   await speaker.tick();
   assert.deepEqual(f.events.filter(e => e.type === 'qq.proactive').map(e => e.senderKey), [b]);
   assert.equal(speaker.status().dailyCount, 0);
-  assert.equal(speaker.anyFirstMessageSent(), false, '仅提醒时仍保留预热状态');
+  assert.equal(speaker.hasPrompted(), true, '发出首次提醒后退出预热概率');
+  assert.equal(speaker.states.get(b).firstMessageSent, false);
   const reminder = f.events.find(e => e.type === 'qq.proactive');
   f.world.onEventsSettled([reminder], 'delivered');
   f.world.driver.callApi = async () => ({ message_id: 901 });
   await f.world.sendTo(b, '已发送的主动话题');
   assert.equal(speaker.status().dailyCount, 1);
-  assert.equal(speaker.anyFirstMessageSent(), true, '首次成功发送后退出预热概率');
+  assert.equal(speaker.states.get(b).firstMessageSent, true);
   f.config.proactive.minGapMin = 0;
   assert.ok(speaker.canSpeak({ address: a, kind: 'group' }));
   f.config.proactive.minGapMin = 30;
@@ -579,8 +580,61 @@ test('群内成功发送后，冒泡按群跳过且不扣配额，冷却跨重�
   assert.equal(f.events.filter(e => e.type === 'qq.proactive').at(-1)?.senderKey, a);
 });
 
+test('私聊自动提醒按互动冷却，连续跳过逐次加倍，重启保留，收到新消息后重置', async t => {
+  const f = fixture(t, 'passive', { proactive: { enabled: true, mode: 'private', warmupChance: 1, stableChancePerTick: 1 },
+    routine: { enabled: false } });
+  const address = 'private:23456';
+  f.world.ensureConv('private', 23456);
+  let now = Date.now();
+  const init = () => {
+    f.world.initProactive();
+    const p = f.world.proactive;
+    p.stop();
+    p.now = () => now;
+    return p;
+  };
+  let speaker = init();
+  const target = { kind: 'private', address };
+  const skip = async () => {
+    const n = f.events.length;
+    await speaker.tick();
+    assert.equal(f.events.length, n + 1);
+    f.world.onEventsSettled([f.events.at(-1)], 'delivered');
+    f.world.onTurnEnded();
+    assert.equal(speaker.status().dailyCount, 0);
+    assert.equal(speaker.states.get(address).unreplied, 0);
+  };
+  const wait = (min: number) => {
+    now += min * 60_000 - 1;
+    assert.equal(speaker.canSpeak(target), false);
+    now++;
+    assert.equal(speaker.canSpeak(target), true);
+  };
+  speaker.notifyReply(address);
+  wait(30);
+  f.world.driver.callApi = async () => ({ message_id: 7 });
+  await f.world.sendTo(address, '刚才的日常聊天');
+  wait(30);
+  f.config.proactive.privateCooldownSec = 120; // 升级前明确配置的短间隔
+  for (const minutes of [30, 60, 120, 240, 240]) {
+    await skip();
+    if (minutes === 60) speaker = init();
+    wait(minutes);
+  }
+  await skip();
+  speaker.notifyReply(address);
+  wait(2);
+  await skip();
+  wait(30);
+  f.config.proactive.stableChancePerTick = 0;
+  const n = f.events.length;
+  await speaker.tick();
+  assert.equal(f.events.length, n, '首次跳过后应使用常规概率');
+  assert.equal(speaker.canSpeak({ kind: 'private', address: 'private:34567' }), true);
+});
+
 test('主动提醒可跳过或丢弃，失败不扣配额，同会话实际发送多段只扣一次', async t => {
-  const f = fixture(t, 'passive', { proactive: { enabled: true, mode: 'group', warmupChance: 1, dailyQuota: 1,
+  const f = fixture(t, 'passive', { proactive: { enabled: true, mode: 'group', warmupChance: 1, stableChancePerTick: 1, dailyQuota: 1,
     prompt: '仅在有新话题时聊音乐', minGapMin: 0 }, groupSpeak: { enabled: false }, routine: { enabled: false }, sendIntervalMs: 0 });
   const address = 'group:12345';
   f.world.ensureConv('group', 12345);
@@ -1633,6 +1687,7 @@ test('动图理解缺少 FFmpeg 时回退首帧，保留原件，静态图按原
   assert.deepEqual(f.events.find(e => e.type === 'qq.animation').blobs[0].bytes, doubleFrameGif);
   const result = f.wakes()[0];
   assert.doesNotMatch(result.text, /动图抽帧/);
+  assert.match(result.text, /仅提供静态预览/);
   assert.deepEqual(await Promise.all(result.blobs.map(async (b: any) => (await sharp(b.bytes).metadata()).width)), [1, 37]);
 });
 
@@ -1700,7 +1755,94 @@ test('辅助视觉和主动重看都能按顺序看动图，主模型已经收�
   assert.equal((await sharp(still).metadata()).width, 1);
 });
 
-test('真实 FFmpeg 等距抽取 6 帧包含首尾，支持 APNG 和动态 WebP', { skip: !process.env.QQ_TEST_FFMPEG }, async t => {
+// 原等距采样只会看到第 1、7、13、19、25、31 帧，正好错过第 14～18 帧的红色画面。
+async function flashGif() {
+  const raw = Buffer.concat(Array.from({ length: 31 }, (_, i) => {
+    const pixels = Buffer.alloc(96 * 64 * 3, 20 + i * 6);
+    if (i >= 13 && i <= 17) pixels.fill(Buffer.from([255, 0, 0]));
+    return pixels;
+  }));
+  return sharp(raw, { raw: { width: 96, height: 31 * 64, channels: 3, pageHeight: 64 } })
+    .gif({ delay: Array(31).fill(100), keepDuplicateFrames: true }).toBuffer();
+}
+
+test('关键帧捕捉短暂变化，完整模式按序交付所有 31 帧，超出上限时明确标注', { skip: !process.env.QQ_TEST_FFMPEG }, async t => {
+  const f = fixture(t, 'passive', { inputMinIntervalSec: 0, asr: { ffmpegPath: process.env.QQ_TEST_FFMPEG },
+    vision: { animationEnabled: true } });
+  const gif = await flashGif();
+  const sticker = { type: 'sticker', data: { url: 'https://gchat.qpic.cn/sample.jpg' } };
+  f.world.fetchBytes = async () => gif;
+  const sample = async (bytes: Buffer, n: number) => {
+    const { data, info } = await sharp(bytes).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+    const cols = n === 4 ? 2 : Math.min(3, n);
+    return Array.from({ length: n }, (_, i) => {
+      const x = Math.floor(info.width * (i % cols + 0.5) / cols);
+      const y = Math.floor(info.height * (Math.floor(i / cols) + 0.5) / Math.ceil(n / cols));
+      const start = (y * info.width + x) * info.channels;
+      return [...data.subarray(start, start + 3)];
+    });
+  };
+  const red = ([r, g, b]: number[]) => r > 220 && g < 30 && b < 30;
+  await f.deliver(message(410, { message: [sticker] }));
+  const preview = f.wakes()[0];
+  assert.equal(preview.blobs.length, 1);
+  assert.match(preview.text, /共 6 帧.*原图 31 帧.*关键帧/);
+  const keys = await sample(preview.blobs[0].bytes, 6);
+  assert.ok(keys.some(red), '关键帧应包含闪过的红色画面');
+  assert.ok(keys[0][0] < 25 && keys[5][0] >= 195);
+  f.config.vision.animationMode = 'full';
+  await f.deliver(message(411, { message: [sticker] }));
+  const full = f.wakes().at(-1);
+  assert.match(full.text, /共 31 帧.*全部画面.*6 张拼图/);
+  assert.equal(full.blobs.length, 6);
+  const pixels = (await Promise.all(full.blobs.map((b: any, i: number) => sample(b.bytes, i < 5 ? 6 : 1)))).flat();
+  assert.deepEqual(pixels.flatMap((p, i) => red(p) ? [i + 1] : []), [14, 15, 16, 17, 18]);
+  assert.ok(pixels.every((p, i) => red(p) || Math.abs(p[0] - (20 + 6 * i)) < 7));
+  const conv = f.world.ensureConv('group', 12345);
+  const quoted = await f.world.resolveQuoted(411, conv);
+  assert.deepEqual(quoted.blobs.map((b: any) => b.bytes), full.blobs.map((b: any) => b.bytes));
+  f.config.vision.animationMaxFrames = 10;
+  f.config.vision.animationFramesPerSheet = 4;
+  f.world.driver.getForwardMessages = async () => [{ sender: { nickname: '甲', user_id: 23456 }, content: [sticker] }];
+  await f.world.lookupForward('flash', conv, 412);
+  const forward = f.events.find(e => e.type === 'qq.forward');
+  assert.match(forward.text, /共 10 帧.*原图 31 帧.*超过上限.*关键帧/);
+  assert.equal(forward.blobs.length, 3);
+  assert.equal(new Set(forward.blobs.map((b: any) => b.name)).size, 3);
+  assert.deepEqual(f.events.find(e => e.type === 'qq.animation').blobs[0].bytes, gif);
+});
+
+test('辅助视觉、转发、主动重看在一次模型请求中按序附带全部动图拼图', { skip: !process.env.QQ_TEST_FFMPEG }, async t => {
+  const f = fixture(t, 'passive', { asr: { ffmpegPath: process.env.QQ_TEST_FFMPEG },
+    vision: { enabled: true, animationEnabled: true, animationMode: 'full', animationFramesPerSheet: 8 } });
+  const gif = await flashGif();
+  const url = 'https://gchat.qpic.cn/flash';
+  const requests: any[] = [];
+  f.world.fetchBytes = f.world.vision.fetchBytes = async () => gif;
+  f.world.vision.resolveModel = () => ({ endpoint: 'https://vision.example', model: 'test', apiKey: 'test' });
+  t.mock.method(globalThis, 'fetch', async (_, init) => {
+    requests.push(JSON.parse(init.body).messages[0].content);
+    return Response.json({ choices: [{ message: { content: '出现红色' } }] });
+  });
+  const image = { type: 'image', data: { url } };
+  await f.deliver(message(413, { message: [image] }));
+  assert.equal(requests.length, 1);
+  const initial = requests[0];
+  assert.match(initial[0].text, /共 31 帧.*4 张拼图/);
+  assert.equal(initial.length, 5);
+  assert.deepEqual(initial.slice(1).map((i: any) => i.image_url.url),
+    f.wakes()[0].blobs.map((b: any) => 'data:image/jpeg;base64,' + b.bytes.toString('base64')));
+  await f.world.vision.viewImage(url);
+  assert.deepEqual(requests[1], initial);
+  f.world.host.modelFacts.accepts = () => false;
+  f.world.driver.getForwardMessages = async () => [{ content: [image] }];
+  await f.world.lookupForward('flash', f.world.ensureConv('group', 12345), 414);
+  assert.equal(requests.length, 3);
+  assert.deepEqual(requests[2], initial);
+  assert.match(f.events.find(e => e.type === 'qq.forward').text, /出现红色/);
+});
+
+test('真实 FFmpeg 对平滑渐变等距抽取 6 帧包含首尾，支持 APNG 和动态 WebP', { skip: !process.env.QQ_TEST_FFMPEG }, async t => {
   const { spawnSync } = await import('node:child_process');
   const bin = process.env.QQ_TEST_FFMPEG!;
   const f = fixture(t, 'passive', { asr: { ffmpegPath: bin }, vision: { animationEnabled: true } });
@@ -1709,7 +1851,7 @@ test('真实 FFmpeg 等距抽取 6 帧包含首尾，支持 APNG 和动态 WebP'
     .gif({ delay: Array(11).fill(80) }).toBuffer();
   const sheet = await f.world.vision.previewAnimation(gif);
   assert.match(sheet.hint, /共 6 帧/);
-  const {data, info} = await sharp(sheet.bytes).removeAlpha().raw().toBuffer({resolveWithObject: true});
+  const {data, info} = await sharp(sheet.images[0]).removeAlpha().raw().toBuffer({resolveWithObject: true});
   for (let i = 0; i < 6; i++) {
     const x = Math.floor(info.width * (i % 3 + 0.5) / 3);
     const y = Math.floor(info.height * (Math.floor(i / 3) + 0.5) / 2);
@@ -1755,6 +1897,30 @@ function voiceFixture(t: TestContext, patch = {}) {
   const send = (args: any) => tool.handler({ to: 'group:12345', ...args }, { role: 'main' });
   return { ...f, dir, calls, send, tool };
 }
+
+test('qq_send 忽略空语音参数和引用占位 0，保留同会话正负编号校验', async t => {
+  const f = voiceFixture(t);
+  const fetch = t.mock.method(globalThis, 'fetch', async () => { throw Error('不应合成语音'); });
+  const placeholders = { voice: false, voiceFile: '', voiceEmotion: '', reply_message_id: 0, at: [] };
+  for (const to of ['group:12345', 'private:23456']) {
+    for (const values of [placeholders, { voiceFile: '  ', voiceEmotion: [] }, { voiceFile: null, voiceEmotion: ' ', reply_message_id: null }]) {
+      const text = '普通文字' + f.calls.length;
+      assert.match(await f.send({ to, text, ...values }), /已发送/);
+      assert.deepEqual(f.calls.at(-1).message, [{ type: 'text', data: { text } }]);
+    }
+  }
+  for (const id of [123, -234]) {
+    f.world.knownMessages.set(String(id), { conv: 'group:12345', ts: Date.now() });
+    await f.send({ ...placeholders, text: '引用' + id, reply_message_id: id });
+    assert.equal(String(f.calls.at(-1).message.find((s: any) => s.type === 'reply').data.id), String(id));
+    const count = f.calls.length;
+    assert.match(await f.send({ ...placeholders, to: 'private:23456', text: '不能跨会话', reply_message_id: id }), /其他会话/);
+    assert.equal(f.calls.length, count);
+  }
+  await f.send({ ...placeholders, text: '#-234 文本引用' });
+  assert.equal(String(f.calls.at(-1).message.find((s: any) => s.type === 'reply').data.id), '-234');
+  assert.equal(fetch.mock.calls.length, 0);
+});
 
 test('预制语音允许纯 WAV，引用和 @ 随文字另发，不走 TTS，按音频内容去重', async t => {
   const f = voiceFixture(t);
@@ -1888,7 +2054,7 @@ test('无效情绪、语音开关、非监听群、合成半途失败均不发�
   const f = voiceFixture(t);
   const request = t.mock.method(globalThis, 'fetch', async () => request.mock.calls.length
     ? new Response('', { status: 500 }) : new Response(voiceWav()));
-  for (const args of [{voiceEmotion: []}, {voiceEmotion: ' '}, {voiceEmotion: { model: 'bad' }},
+  for (const args of [{voiceEmotion: ['']}, {voiceFile: 12}, {voiceEmotion: { model: 'bad' }},
     {voiceEmotion: ['甲','乙']}, {voiceFile:'a.wav',voiceEmotion:'乙'}, {voice:false,voiceEmotion:'甲'}]) {
     assert.equal((await f.send({text:'一句',...args})).failed, true);
   }

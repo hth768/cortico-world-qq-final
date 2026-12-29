@@ -147,7 +147,10 @@ Cortico 的 **QQ（OneBot v11 / NapCat）** World 扩展。以 `fat-fish` 仓库
 | `imageTransport` | `auto` | 图片/表情包发送方式：`auto` 按协议端地址判断，远程 NapCat/SnowLuma 自动用 `base64://`；也可强制 `path` 或 `base64` |
 | `vision.enabled` | `false` | 辅助视觉：用另一个 VLM 描述图片。主模型本身能看图时不必开（两条路会重复花钱） |
 | `vision.endpoint` / `vision.apiKeySecret` / `vision.model` | `""` | 开启辅助视觉后**三项必填**。密钥只写名字（如 `DEEPSEEK_API_KEY`），值放在部署密钥库（.env）里，由框架 `secret()` 读取 |
-| `vision.animationEnabled` | `false` | 动图理解。开关保存后立即生效，从动图中最多抽取 6 帧，按时间顺序拼成一张预览图 |
+| `vision.animationEnabled` | `false` | 动图理解，开关保存后立即生效 |
+| `vision.animationMode` | `keyframes` | 关键帧模式生成一张拼图。选择 `full` 可逐帧生成多张拼图 |
+| `vision.animationFramesPerSheet` | `6` | 每张拼图最多 2～12 帧。关键帧模式也使用此值限制抽帧数，设为 2 时只保留首尾 |
+| `vision.animationMaxFrames` | `60` | 完整模式帧数上限，可设 2～120。超出时覆盖整段选取关键帧，并注明原帧数和实际抽帧数 |
 | `vision.videoEnabled` | `false` | 视频理解开关；开启后把收到的视频保存到独立 `videoDir`，用 ASR 配置里的 ffmpeg 抽帧拼图 |
 | `vision.videoDir` | `videos` | 视频文件目录（相对部署数据目录或绝对路径）；文件名由内容哈希生成，不保存来源 URL |
 | `vision.videoFrameIntervalSec` | `1` | 视频抽帧间隔，单位秒，默认一秒一帧；先裁剪到当前时间窗再抽帧，避免画面与声音错位 |
@@ -173,6 +176,10 @@ Cortico 的 **QQ（OneBot v11 / NapCat）** World 扩展。以 `fat-fish` 仓库
 | `proactive.endpoint` / `proactive.apiKeySecret` / `proactive.model` | 已移除 | **v0.6.0 起主动说话改为事件驱动**：不再单独调用 LLM，改由主模型在收到主动说话事件后生成并发送，这些第二模型配置项已删除 |
 | `proactive.dailyQuota` | `20` | 每日主动消息上限（0=不限）。`topicSimilarity`/`tokenLimit` 等第二模型相关配置项已随 0.6.0 移除 |
 | `proactive.prompt` / `proactive.allowSkip` | 空 / `true` | 自定义主动聊天提示词，允许模型在没有话题时跳过。自动提醒保留冷却时间，目标会话首次成功发出消息才计入配额，拆成多条也只计一次 |
+| `proactive.tickSec` | `45` | 每次检查主动聊天条件的间隔，单位为秒。调整后从下一次检查起采用新间隔 |
+| `proactive.warmupChance` / `proactive.stableChancePerTick` | `0.7` / `0.2` | 首次提醒前和之后每轮检查的触发概率，范围 0～1。首次提醒即使跳过也会转为常规概率 |
+| `proactive.privateCooldownSec` / `proactive.groupCooldownSec` | `1800` / `20` | 每个会话的冷却秒数。私聊收到消息或机器人成功发言后重新计时。升级保留已填写的值 |
+| `proactive.skipCooldownMin` | `30` | 允许跳过时，自动提醒后本轮未发送则额外等待，单位为分钟。连续跳过依次等待初始值的 1、2、4、8 倍，取与普通冷却较长者。设为 0 关闭额外等待 |
 | `proactive.minGapMin` | `30` | bot 在群内成功发言后，至少等待多少分钟才可在同一群主动冒泡。等待期间不唤醒模型、不扣配额，其他群和私聊独立判断。设为 0 可关闭此限制。 |
 | `groupSpeak.enabled` | `true` | 群聊发言频率限制开关（含主动与回复） |
 | `groupSpeak.maxPerWindow` | `12` | 滑动窗口内每个群允许发出的消息上限；长回复拆分后逐条计数 |
@@ -304,6 +311,8 @@ Cortico 的 **QQ（OneBot v11 / NapCat）** World 扩展。以 `fat-fish` 仓库
 单个情绪名对应整段语音。数组按句对应，最多 8 句，以中文句号、中英文问号、感叹号、分号、中文省略号或换行分句。每句生成一条独立语音，全部合成成功才开始发送。只覆盖本次请求里的 `emotion`，其他 `voiceExtraTts` 参数保留。服务端决定实际的音色与情绪效果。
 
 `voiceFile` 和 `voiceEmotion` 二选一，都可省略 `voice=true`。显式请求文件或情绪时，读取或合成失败会报错，避免意外发出文字。原来的 `voice=true` 用法保持不变。
+
+普通文字消息中，`qq_send` 会忽略空白语音文件名、空白情绪名、空情绪数组和 `reply_message_id: 0`。正文中的 `#编号` 仍可用于引用，同一会话中的正负消息编号均有效。
 
 ### 供应商（实现方式）
 
@@ -453,6 +462,8 @@ interface VoiceProvider {
 
 ## 主动说话调度器
 
+在「感知与行动 → 主动说话」调整提醒间隔和概率。默认连续跳过后会等待 30、60、120、240 分钟，之后每次最多等待 240 分钟。收到新的私聊消息或机器人在该会话成功发言后，连续跳过次数清零。重启后保留各会话的等待状态。
+
 - `qq_proactive（action=status）`：查看调度器状态——运行态（暖场/稳定/静默）、今日已发/配额、各会话的未回复与静默情况、最近主动说过的话。
 - `qq_proactive（action=trigger）`：手动触发一次主动说话（随机挑一个可主动的监听会话，或用 `address` 指定如 `private:123`），便于测试。
 
@@ -543,7 +554,9 @@ npm 安装包以 `dist/index.js` 为入口，并附带对应版本的 `src/` 源
 - 群成员名片为空时尝试补一次 `get_group_member_info`，但离线名片仍以 NapCat 推送为准。
 - 接收引用时只读取当前账号、当前会话的本地原文。每个插件实例在内存中保留最近 2000 条快照，单条最多 4000 字和 8 张图片引用。原文缺失、编号冲突、重启或引用超时会显示“原消息不可用”。`replyMaxGapSec` 默认 600 秒，设为 0 可取消时间限制。
 - 开启图片附件后，接收 GIF、动态 WebP 和 APNG 时会归档原件。聊天、引用和转发正文带原件 blob 句柄，转发卡片受现有附件大小限制。
-- 在「感知与行动 → 辅助视觉」打开「动图理解」，可让模型看到动图的变化。扩展保留首尾画面，最多等距抽取 6 帧，从左到右、从上到下拼成一张图。主模型能识图时只需保留「主模型识图」，无需开启辅助视觉、视频理解或语音。使用辅助视觉时也会按相同顺序描述动作。
+- 在「感知与行动 → 辅助视觉」打开「动图理解」。主模型能识图时只需保留「主模型识图」，无需开启辅助视觉、视频理解或语音。聊天、引用、转发卡片和辅助视觉重看均使用相同设置。
+- 默认的「关键帧」模式保留首尾和变化明显的画面，适合快速预览。若需检查短暂动作或文字，请选「完整识别」。例如，31 帧动图按每张 6 帧分成 6 张拼图，按附件顺序从左到右、从上到下阅读。多张拼图会增加视觉用量，辅助视觉会在同一次请求中提交所有拼图。
+- 完整模式默认最多处理 60 帧，超过设置值时改选覆盖整段的关键帧。原有下载和解码限制仍适用，单张图片下载上限 8 MiB，超过 1000 帧或解码像素预算会跳过抽帧。
 - 动图和视频共用「语音收发」里的「ffmpeg 路径」（`asr.ffmpegPath`）。系统 PATH 中有 FFmpeg 时可留空。切换动图理解立即生效，修改 FFmpeg 路径后需重启。未开启、缺少解码器、超出处理上限或抽帧失败时沿用静态预览。动态 WebP 需要支持 `webp_anim` 的 FFmpeg。
 - 表情包图片通过 `[表情包:文件名]` 发送，文件需放在 `emojiDir` 配置目录（默认 `<dataDir>/emoji`）。文件名会先精确匹配；漏写或写错 `.gif`/`.png`/`.jpg`/`.jpeg`/`.webp` 扩展名时会自动尝试修正，先查收藏目录，再查表情包目录；仍找不到则整条不发送，回执和日志提示原因。
 - 远程协议端（NapCat/SnowLuma 不在桌宠本机）发送表情包或图片时，`imageTransport=auto` 会把本地文件内联为 `base64://`，避免协议端因无法读取桌面端路径而报 `ENOENT`；同机部署可继续使用本地路径。

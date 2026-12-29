@@ -1,16 +1,26 @@
 import { downloadBytes } from './download.ts';
 import type { Logger } from 'cortico/core/types.ts';
 import type { QQWorldConfig } from './config.ts';
-import { animationSheet, type AnimationSheet } from './animation.ts';
+import { animationPreview, type AnimationPreview } from './animation.ts';
 import { animationMime, imageAttachments } from './image-attachments.ts';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync, appendFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 export interface VisionPreview {
-  bytes: Uint8Array;
+  images: Uint8Array[];
   mime: string;
   hint?: string;
+}
+
+function previewStats(preview: VisionPreview): { sha: string; size: number } {
+  const hash = createHash('sha256');
+  let size = 0;
+  for (const bytes of preview.images) {
+    hash.update(bytes);
+    size += bytes.byteLength;
+  }
+  return { sha: hash.digest('hex'), size };
 }
 
 interface ImageJob {
@@ -72,11 +82,11 @@ export class Vision {
   }
 
   /** 主模型与辅助视觉共用的动图预览，独立于辅助模型开关。 */
-  async previewAnimation(bytes: Uint8Array, mime?: AnimationSheet['mime']): Promise<AnimationSheet | null> {
+  async previewAnimation(bytes: Uint8Array, mime?: AnimationPreview['mime']): Promise<AnimationPreview | null> {
     if (!this.cfg.animationEnabled || this.extracting >= this.cfg.maxConcurrent) return null;
     this.extracting++;
     try {
-      return await animationSheet(bytes, this.ffmpeg, mime);
+      return await animationPreview(bytes, this.ffmpeg, this.cfg, mime);
     } catch (err) {
       this.log.warn('动图抽帧失败，沿用静态预览', { err: String(err) });
       return null;
@@ -89,10 +99,13 @@ export class Vision {
   private async loadPreview(url: string): Promise<VisionPreview | null> {
     const bytes = await this.fetchBytes(url);
     if (!bytes) return null;
-    if (!this.cfg.animationEnabled || !animationMime(bytes)) return { bytes, mime: 'image/jpeg' };
-    const sheet = await this.previewAnimation(bytes);
-    if (sheet) return sheet;
-    try { return (await imageAttachments(bytes, 'qq-image'))[0] ?? null; }
+    if (!this.cfg.animationEnabled || !animationMime(bytes)) return { images: [bytes], mime: 'image/jpeg' };
+    const animation = await this.previewAnimation(bytes);
+    if (animation) return animation;
+    try {
+      const parts = await imageAttachments(bytes, 'qq-image');
+      return { images: parts.map(p => p.bytes), mime: 'image/jpeg' };
+    }
     catch { return null; }
   }
 
@@ -125,19 +138,18 @@ export class Vision {
         this.account('', 0, false, Date.now() - t0);
         return job.resolve(null);
       }
-      const { bytes, mime, hint } = preview;
-      const sha = createHash('sha256').update(bytes).digest('hex');
+      const { sha, size } = previewStats(preview);
       const prev = this.seen.get(sha);
       if (prev !== undefined && Date.now() - prev < 6 * 3600_000) {
-        this.account(sha, bytes.length, false, Date.now() - t0); // 内容去重：同图 6h 内不再算一次
+        this.account(sha, size, false, Date.now() - t0); // 内容去重：同图 6h 内不再算一次
         return job.resolve(null);
       }
-      const desc = await this.describe(bytes, mime, hint);
+      const desc = await this.describe(preview);
       if (desc) {
         this.seen.set(sha, Date.now());
         this.saveSeenDebounced();
       }
-      this.account(sha, bytes.length, !!desc, Date.now() - t0);
+      this.account(sha, size, !!desc, Date.now() - t0);
       job.resolve(desc);
     } catch (e) {
       this.log.warn('视觉描述失败', { err: String(e) });
@@ -153,19 +165,20 @@ export class Vision {
       this.account('', 0, false, Date.now() - t0);
       return null;
     }
-    const { bytes, mime, hint } = preview;
-    const sha = createHash('sha256').update(bytes).digest('hex');
-    const desc = await this.describe(bytes, mime, hint);
-    this.account(sha, bytes.length, !!desc, Date.now() - t0);
-    return desc;
+    return this.describePreview(preview, t0);
   }
 
   /** 供视频抽帧等本地生成的图片走同一套辅助视觉模型；不接收外部 URL。 */
-  async describeImageBytes(bytes: Uint8Array, mime = 'image/png', hint?: string): Promise<string | null> {
-    if (!this.cfg.enabled || !bytes.length) return null;
-    const t0 = Date.now();
-    const desc = await this.describe(bytes, mime, hint);
-    this.account(createHash('sha256').update(bytes).digest('hex'), bytes.length, !!desc, Date.now() - t0);
+  async describeImageBytes(bytes: Uint8Array, mime = 'image/png'): Promise<string | null> {
+    if (!bytes.length) return null;
+    return this.describePreview({ images: [bytes], mime });
+  }
+
+  async describePreview(preview: VisionPreview, t0 = Date.now()): Promise<string | null> {
+    if (!this.cfg.enabled || !preview.images.length) return null;
+    const { sha, size } = previewStats(preview);
+    const desc = await this.describe(preview);
+    this.account(sha, size, !!desc, Date.now() - t0);
     return desc;
   }
 
@@ -214,7 +227,7 @@ export class Vision {
     return downloadBytes(url, this.cfg.maxBytes, this.cfg.timeoutMs);
   }
 
-  private async describe(bytes: Uint8Array, mime = 'image/jpeg', hint?: string): Promise<string | null> {
+  private async describe({ images, mime, hint }: VisionPreview): Promise<string | null> {
     // 模型来源一律走注入的解析器（由 QQWorld 经框架 ctx.secret() 解析密钥）。
     // 曾在这里直查 process.env，认证评审（#104）要求收敛到框架密钥读取器。
     const injected = this.resolveModel?.();
@@ -233,7 +246,6 @@ export class Vision {
       this.log.warn('辅助视觉未配置模型名', { endpoint });
       return null;
     }
-    const base64 = Buffer.from(bytes).toString('base64');
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), this.cfg.timeoutMs);
     try {
@@ -248,7 +260,9 @@ export class Vision {
               role: 'user',
               content: [
                 { type: 'text', text: hint ? hint + '。用一句话描述连续画面中的动作和变化。' : '用一句话简要描述这张图片里的关键内容，用于群聊上下文。' },
-                { type: 'image_url', image_url: { url: `data:${mime};base64,${base64}` } },
+                ...images.map(bytes => ({
+                  type: 'image_url', image_url: { url: `data:${mime};base64,${Buffer.from(bytes).toString('base64')}` },
+                })),
               ],
             },
           ],

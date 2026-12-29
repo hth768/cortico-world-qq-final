@@ -87,6 +87,9 @@ function renderField(ctx, def, value, commit, opts) {
       onChange: (v) => commit(num(v)),
       onCommit: (v) => commit(num(v))
     });
+    if (def.type === "number") control.setAttribute("step", "any");
+    if (def.minimum != null) control.setAttribute("min", String(def.minimum));
+    if (def.maximum != null) control.setAttribute("max", String(def.maximum));
   } else if ((opts?.multiline || isLongText(def.key, def)) && !/(?:secret|key|token|password)$/i.test(def.key)) {
     control = ui.textarea({
       value: value == null ? "" : String(value),
@@ -1602,6 +1605,7 @@ var sensePanel = {
             opts.rows = 4;
           }
           if (def.key === "worlds.qqbot.proactive.mode") opts.labels = PROACTIVE_MODE_LABELS;
+          if (def.key === "worlds.qqbot.vision.animationMode") opts.labels = { keyframes: "\u5173\u952E\u5E27\uFF08\u5355\u5F20\u62FC\u56FE\uFF09", full: "\u5B8C\u6574\u8BC6\u522B\uFF08\u9010\u5E27\u5206\u6279\uFF09" };
           if (def.key === "worlds.qqbot.voice.ttsFailure") opts.labels = { stop: "\u505C\u6B62\u53D1\u9001\uFF08\u9ED8\u8BA4\uFF09", text: "\u56DE\u9000\u6587\u5B57" };
           if (def.key === "worlds.qqbot.atPosition") opts.labels = { head: "\u7B2C\u4E00\u6761\u5F00\u5934", tail: "\u6700\u540E\u4E00\u6761\u672B\u5C3E" };
           if (def.key === ASR_MODE_KEY) opts.labels = ASR_MODE_LABELS;
@@ -1877,7 +1881,13 @@ var sensePanel = {
           appendField(left, "worlds.qqbot.proactive.withNickname");
           appendField(left, "worlds.qqbot.proactive.allowSkip");
           appendField(left, "worlds.qqbot.proactive.prompt");
+          appendField(left, "worlds.qqbot.proactive.tickSec");
+          appendField(left, "worlds.qqbot.proactive.warmupChance");
+          appendField(left, "worlds.qqbot.proactive.stableChancePerTick");
           appendField(right, "worlds.qqbot.proactive.dailyQuota");
+          appendField(right, "worlds.qqbot.proactive.privateCooldownSec");
+          appendField(right, "worlds.qqbot.proactive.groupCooldownSec");
+          appendField(right, "worlds.qqbot.proactive.skipCooldownMin");
           appendField(right, "worlds.qqbot.proactive.minGapMin");
           cols.append(left, right);
           more.appendChild(cols);
@@ -2288,7 +2298,20 @@ var sensePanel = {
           if (animation) {
             const row = document.createElement("div");
             row.className = "sense-master";
-            row.appendChild(inlineCheck(animation, !!values[animation.key]));
+            const fields = document.createElement("div");
+            fields.hidden = !values[animation.key];
+            const modeKey = "worlds.qqbot.vision.animationMode";
+            const limit = document.createElement("div");
+            limit.hidden = values[modeKey] !== "full";
+            appendField(fields, modeKey, (mode) => {
+              limit.hidden = mode !== "full";
+            });
+            appendField(fields, "worlds.qqbot.vision.animationFramesPerSheet");
+            appendField(limit, "worlds.qqbot.vision.animationMaxFrames");
+            fields.appendChild(limit);
+            row.append(inlineCheck(animation, !!values[animation.key], (on) => {
+              fields.hidden = !on;
+            }), fields);
             body.appendChild(row);
           }
         }

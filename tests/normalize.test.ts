@@ -19,8 +19,17 @@ test('normalizeConfig 补全缺省值且保持对象引用身份（x-hot 生效�
   assert.equal(out.splitCommaMinChars, 20);
   assert.equal(out.voice.ttsFailure, 'stop');
   assert.equal(out.vision.animationEnabled, false);
+  const invalid = normalizeConfig({ vision: { animationMode: 'unknown', animationFramesPerSheet: 0,
+    animationMaxFrames: 500 } } as never).vision;
+  assert.deepEqual([invalid.animationMode, invalid.animationFramesPerSheet, invalid.animationMaxFrames], ['keyframes', 6, 60]);
   assert.equal(normalizeConfig({ vision: { animationEnabled: 'false' } } as never).vision.animationEnabled, false);
   assert.equal(out.proactive.allowSkip, true);
+  assert.equal(out.proactive.privateCooldownSec, 1800);
+  assert.equal(out.proactive.skipCooldownMin, 30);
+  const custom = normalizeConfig({ proactive: { privateCooldownSec: 120, tickSec: 0, stableChancePerTick: 5,
+    groupCooldownSec: 0, skipCooldownMin: -1, warmupChance: 0 } } as never).proactive;
+  assert.deepEqual([custom.privateCooldownSec, custom.tickSec, custom.stableChancePerTick, custom.groupCooldownSec,
+    custom.skipCooldownMin, custom.warmupChance], [120, 45, 0.2, 0, 30, 0]);
   assert.equal(out.qzone.allowSkip, true);
   assert.equal(out.sentencesPerMessage, 1);
   assert.equal(out.splitReplyBySentence, true);

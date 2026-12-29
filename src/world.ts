@@ -8,7 +8,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync, readdirSync, openSync, statSync, appendFileSync, unlinkSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { animationMime, imageAttachments } from './image-attachments.ts';
-import type { AnimationSheet } from './animation.ts';
+import type { AnimationPreview } from './animation.ts';
 import { avatarFile, listAvatarImages, readAvatarImage } from './avatar.ts';
 import { prepareVoiceFile } from './voice-file.ts';
 import sharp from 'sharp';
@@ -1930,9 +1930,9 @@ export class QQWorld implements World {
             text += await this.archiveAnimation(bytes, 'qq-image', conv, ev.message_id, ev.self_id ?? selfId, receiveMode);
             try {
               const preview = await this.previewImage(bytes, 'qq-image', mime);
-              if (preview.sheet) text += '\n[' + preview.sheet.hint + ']';
+              if (preview.hint) text += '\n[' + preview.hint + ']';
               if (this.config.vision.enabled && this.config.vision.animationEnabled && animationMime(bytes)) {
-                prepared = preview.sheet ?? preview.parts[0];
+                prepared = preview.animation ?? { images: preview.parts.map(part => part.bytes), mime };
               }
               blobs.push(...preview.parts);
             } catch (e) { text += '\n[图片解码失败，未能作为附件提供]'; this.log.warn('图片附件处理失败', { err: String(e) }); }
@@ -2171,7 +2171,7 @@ export class QQWorld implements World {
             text += await this.archiveAnimation(bytes, 'qq-quoted-image', conv, rid, selfId, receiveMode);
             try {
               const preview = await this.previewImage(bytes, 'qq-quoted-image', mime);
-              if (preview.sheet) text += '\n[' + preview.sheet.hint + ']';
+              if (preview.hint) text += '\n[' + preview.hint + ']';
               blobs.push(...preview.parts);
               attached = true;
             } catch (e) { this.log.warn('引用图片附件处理失败', { err: String(e) }); }
@@ -2482,14 +2482,18 @@ export class QQWorld implements World {
     if (host.modelFacts.accepts('image/png')) return 'image/png';
   }
 
-  private async previewImage(bytes: Uint8Array, label: string, mime?: AnimationSheet['mime']) {
-    const sheet = this.config.vision.animationEnabled && !this.host?.isPaused?.()
+  private async previewImage(bytes: Uint8Array, label: string, mime?: AnimationPreview['mime']) {
+    const animation = this.config.vision.animationEnabled && !this.host?.isPaused?.()
       ? await this.vision.previewAnimation(bytes, mime) : null;
-    if (sheet) {
-      const part = { name: label + '-frames', bytes: sheet.bytes, mime: sheet.mime, fallbackText: '[' + sheet.hint + ']' };
-      return { parts: [part], sheet };
+    if (animation) {
+      const parts = animation.images.map((data, i) => ({
+        name: label + '-frames-' + (i + 1), bytes: data, mime: animation.mime,
+        fallbackText: `[动图拼图 ${i + 1}/${animation.images.length}]`,
+      }));
+      return { parts, animation, hint: animation.hint };
     }
-    return { parts: await imageAttachments(bytes, label, mime), sheet: undefined };
+    const hint = this.config.vision.animationEnabled && animationMime(bytes) ? '仅提供静态预览，未取得连续画面' : '';
+    return { parts: await imageAttachments(bytes, label, mime), animation: undefined, hint };
   }
 
   private async archiveAnimation(
@@ -2557,20 +2561,25 @@ export class QQWorld implements World {
         const ref = await this.archiveAnimation(bytes, label, conv, messageId, selfId, receiveMode);
         if (ref) { marker += ref; budget.bytes -= bytes.byteLength; }
       };
-      const { parts, sheet } = await this.previewImage(bytes, label, mime);
+      const { parts, animation, hint } = await this.previewImage(bytes, label, mime);
       if (mime) {
         const size = parts.reduce((sum, part) => sum + part.bytes.byteLength, 0);
         if (size > budget.bytes) return marker + '（超出本卡片附件大小上限）';
         budget.bytes -= size;
         await archiveOriginal();
-        if (sheet) marker += '（' + sheet.hint + '）';
+        if (hint) marker += '（' + hint + '）';
         for (const part of parts) blobs.push({ ...part, fallbackText: marker + part.fallbackText });
+        if (animation) return marker + '（附图 ' + parts.map(p => p.name).join('、') + '）';
         return marker + `（附图 ${parts[0].name}${parts.length > 1 ? ` 起，共 ${parts.length} 幅，按从上到下顺序` : ''}）`;
       }
       await archiveOriginal();
+      if (animation) {
+        const desc = await this.vision.describePreview(animation);
+        return marker + ' ' + (desc ? this.cleanVideoDescription(desc) : '未取得描述');
+      }
       const descriptions: string[] = [];
       for (const part of parts) {
-        const desc = await this.vision.describeImageBytes(part.bytes, part.mime, sheet?.hint);
+        const desc = await this.vision.describeImageBytes(part.bytes, part.mime);
         descriptions.push(desc ? this.cleanVideoDescription(desc) : '未取得描述');
       }
       return marker + ' ' + descriptions.join(' / ');
@@ -2681,7 +2690,7 @@ export class QQWorld implements World {
     return null;
   }
   private recordGroupSpeak(address: string): void {
-    this.proactive?.noteGroupSpeech(address);
+    this.proactive?.noteSpeech(address);
     if (!this.config.groupSpeak.enabled || !address.startsWith('group:')) return;
     const stamps = this.groupSpeakStamps.get(address) ?? [];
     stamps.push(Date.now());
@@ -3682,12 +3691,12 @@ export class QQWorld implements World {
           to: { type: 'string', description: '目标会话，取 meta.conv 或 meta.senderPrivate。' },
           text: { type: 'string', description: '正文，可用 #编号 引用。发送 voiceFile 时可省略，填写则另发文字。' },
           voice: { type: 'boolean', description: '设 true 合成语音。单独语音不能带 @ 或引用，需另发文字。' },
-          voiceFile: { type: 'string', description: '直接发 WAV 语音条。填预制语音目录中的文件名或已有 log:/mem: 音频句柄。不要编造。' },
+          voiceFile: { anyOf: [{ type: 'string' }, { type: 'null' }], description: '直接发 WAV 语音条。填预制语音目录中的文件名或已有 log:/mem: 音频句柄，不用时留空。' },
           voiceEmotion: {
             description: '支持 emotion 的 local/custom 服务。填整段情绪名，或按句号、问号、叹号、分号、省略号或换行分句后逐句给情绪名。与 voiceFile 互斥。',
-            anyOf: [{ type: 'string', maxLength: 64 }, { type: 'array', minItems: 1, maxItems: 8, items: { type: 'string', maxLength: 64 } }],
+            anyOf: [{ type: 'string', maxLength: 64 }, { type: 'array', maxItems: 8, items: { type: 'string', maxLength: 64 } }, { type: 'null' }],
           },
-          reply_message_id: { type: 'number', description: '引用同一会话的 #消息编号，也可在 text 中写 #编号。' },
+          reply_message_id: { anyOf: [{ type: 'number' }, { type: 'null' }], description: '引用同一会话的 #消息编号，也可在 text 中写 #编号。无需引用时留空。' },
           at: { type: 'array', items: { type: 'string' }, description: '在消息开头 @ 的 QQ 号或群内昵称。' },
         },
         required: ['to'],
@@ -3696,9 +3705,14 @@ export class QQWorld implements World {
         const to = String(args.to ?? '').trim();
         const text = String(args.text ?? '').trim();
         this.log.info('qq_send调用参数', { to, textLength: text.length });
-        const file = typeof args.voiceFile === 'string' ? args.voiceFile.trim() : '';
-        const emotion = args.voiceEmotion;
-        if (args.voiceFile != null && !file) return { failed: true, text: 'voiceFile 需要文件名或 WAV 附件句柄。' };
+        // 部分模型会为未使用的可选参数补空值。先去掉占位符，再校验真实的语音请求。
+        if (args.voiceFile != null && typeof args.voiceFile !== 'string') {
+          return { failed: true, text: 'voiceFile 需要文件名或 WAV 附件句柄。' };
+        }
+        const file = args.voiceFile?.trim();
+        const rawEmotion = args.voiceEmotion;
+        const emotion = (typeof rawEmotion === 'string' && !rawEmotion.trim())
+          || (Array.isArray(rawEmotion) && !rawEmotion.length) ? undefined : rawEmotion;
         if (!text && !file) return 'text 不能为空。';
         if (file && emotion != null) return { failed: true, text: '预制音频无法更换情绪，请只传 voiceFile 或 voiceEmotion。' };
         if ((file || emotion != null) && args.voice === false) return { failed: true, text: '语音参数与 voice=false 冲突。' };
@@ -3720,7 +3734,8 @@ export class QQWorld implements World {
           return `该${target.kind === 'group' ? '群' : '私聊'}不在监听名单内，无法发送。请先用控制台加入监听。`;
         }
         const atRaw = Array.isArray(args.at) ? args.at.map((x: unknown) => String(x)) : [];
-        const rid = this.resolveReplyMessageId(text, args.reply_message_id != null ? Number(args.reply_message_id) : undefined);
+        const hint = args.reply_message_id == null ? undefined : Number(args.reply_message_id);
+        const rid = this.resolveReplyMessageId(text, hint === 0 ? undefined : hint);
         if (voice && !(file && text) && (atRaw.length || rid != null)) {
           return { failed: true, text: '单独语音不能附带引用或 @，请另发文字或为 voiceFile 添加说明文字。' };
         }

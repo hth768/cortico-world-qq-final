@@ -140,6 +140,9 @@ function renderField(
       onChange: (v: string) => commit(num(v)),
       onCommit: (v: string) => commit(num(v)),
     });
+    if (def.type === 'number') control.setAttribute('step', 'any');
+    if (def.minimum != null) control.setAttribute('min', String(def.minimum));
+    if (def.maximum != null) control.setAttribute('max', String(def.maximum));
   } else if ((opts?.multiline || isLongText(def.key, def)) && !/(?:secret|key|token|password)$/i.test(def.key)) {
     // textarea 的裸 Enter 是换行，框架只在 Ctrl/⌘+Enter 时才触发 onCommit。
     control = ui.textarea({
@@ -1749,6 +1752,7 @@ const sensePanel: WebUiPanel = {
             opts.rows = 4;
           }
           if (def.key === 'worlds.qqbot.proactive.mode') opts.labels = PROACTIVE_MODE_LABELS;
+          if (def.key === 'worlds.qqbot.vision.animationMode') opts.labels = { keyframes: '关键帧（单张拼图）', full: '完整识别（逐帧分批）' };
           if (def.key === 'worlds.qqbot.voice.ttsFailure') opts.labels = { stop: '停止发送（默认）', text: '回退文字' };
           if (def.key === 'worlds.qqbot.atPosition') opts.labels = { head: '第一条开头', tail: '最后一条末尾' };
           if (def.key === ASR_MODE_KEY) opts.labels = ASR_MODE_LABELS;
@@ -2037,7 +2041,13 @@ const sensePanel: WebUiPanel = {
           appendField(left, 'worlds.qqbot.proactive.withNickname');
           appendField(left, 'worlds.qqbot.proactive.allowSkip');
           appendField(left, 'worlds.qqbot.proactive.prompt');
+          appendField(left, 'worlds.qqbot.proactive.tickSec');
+          appendField(left, 'worlds.qqbot.proactive.warmupChance');
+          appendField(left, 'worlds.qqbot.proactive.stableChancePerTick');
           appendField(right, 'worlds.qqbot.proactive.dailyQuota');
+          appendField(right, 'worlds.qqbot.proactive.privateCooldownSec');
+          appendField(right, 'worlds.qqbot.proactive.groupCooldownSec');
+          appendField(right, 'worlds.qqbot.proactive.skipCooldownMin');
           appendField(right, 'worlds.qqbot.proactive.minGapMin');
           cols.append(left, right);
           more.appendChild(cols);
@@ -2448,7 +2458,16 @@ const sensePanel: WebUiPanel = {
           if (animation) {
             const row = document.createElement('div');
             row.className = 'sense-master';
-            row.appendChild(inlineCheck(animation, !!values[animation.key]));
+            const fields = document.createElement('div');
+            fields.hidden = !values[animation.key];
+            const modeKey = 'worlds.qqbot.vision.animationMode';
+            const limit = document.createElement('div');
+            limit.hidden = values[modeKey] !== 'full';
+            appendField(fields, modeKey, mode => { limit.hidden = mode !== 'full'; });
+            appendField(fields, 'worlds.qqbot.vision.animationFramesPerSheet');
+            appendField(limit, 'worlds.qqbot.vision.animationMaxFrames');
+            fields.appendChild(limit);
+            row.append(inlineCheck(animation, !!values[animation.key], on => { fields.hidden = !on; }), fields);
             body.appendChild(row);
           }
         }
