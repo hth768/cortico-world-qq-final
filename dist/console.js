@@ -1460,6 +1460,70 @@ var VOICE_PROVIDER_NOTES = {
   local: "\u8FDE\u63A5\u672C\u5730\u6216\u81EA\u5EFA\u7684 OpenAI \u517C\u5BB9\u97F3\u9891\u670D\u52A1\uFF0C\u514D API Key\u3002",
   voxcpm: "\u8FDE\u63A5\u672C\u5730 VoxCPM2 \u670D\u52A1\uFF0C\u7528\u81EA\u7136\u8BED\u8A00\u63CF\u8FF0\u97F3\u8272\u3002"
 };
+function animationDiagnostics(ctx, active) {
+  const section = document.createElement("section");
+  section.className = "sense-animation-log";
+  const head = document.createElement("div");
+  const title = document.createElement("strong");
+  title.textContent = "\u52A8\u56FE\u8BCA\u65AD";
+  const note = document.createElement("div");
+  note.className = "sense-animation-note";
+  note.textContent = "\u6309\u7F16\u53F7\u4E0E Agent \u6536\u5230\u7684\u8BCA\u65AD\u5BF9\u7167\u3002\u6BCF 5 \u79D2\u5237\u65B0\uFF0C\u5F53\u524D\u8FD0\u884C\u671F\u95F4\u6700\u591A\u4FDD\u7559 20 \u6761\u3002";
+  const latest = document.createElement("div");
+  latest.setAttribute("aria-live", "polite");
+  const earlier = document.createElement("details");
+  const summary = document.createElement("summary");
+  const history = document.createElement("div");
+  earlier.append(summary, history);
+  earlier.hidden = true;
+  const item = (record) => {
+    const row = document.createElement("article");
+    const badge = document.createElement("strong");
+    badge.dataset.state = record.outcome;
+    badge.textContent = record.outcome;
+    const meta = document.createElement("span");
+    meta.textContent = "D" + record.id + " \xB7 " + record.source + " \xB7 " + new Date(record.at).toLocaleString("zh-CN", { hour12: false });
+    const text = document.createElement("div");
+    text.textContent = record.text;
+    row.append(badge, meta, text);
+    return row;
+  };
+  let pending = false;
+  let lastId = -1;
+  const refresh = async () => {
+    if (pending || ctx.signal.aborted || !active()) return;
+    pending = true;
+    try {
+      const rows = await ctx.invoke("getAnimationDiagnostics", []);
+      if (ctx.signal.aborted || !active() || lastId === (rows[0]?.id ?? 0)) return;
+      if (rows.length) latest.replaceChildren(item(rows[0]));
+      else latest.textContent = "\u6682\u65E0\u8BB0\u5F55\u3002\u53D1\u9001\u4E00\u5F20 GIF \u6216\u52A8\u753B\u8868\u60C5\u540E\uFF0C\u53EF\u5728\u8FD9\u91CC\u67E5\u770B\u5B9E\u9645\u5904\u7406\u7ED3\u679C\u3002";
+      earlier.hidden = rows.length < 2;
+      summary.textContent = "\u67E5\u770B\u4E4B\u524D\u7684 " + Math.max(0, rows.length - 1) + " \u6761";
+      history.replaceChildren(...rows.slice(1).map(item));
+      lastId = rows[0]?.id ?? 0;
+    } catch {
+      latest.textContent = "\u65E0\u6CD5\u8BFB\u53D6\u52A8\u56FE\u8BCA\u65AD\uFF0C\u8BF7\u7A0D\u540E\u5237\u65B0\u3002";
+      lastId = -1;
+      earlier.hidden = true;
+    } finally {
+      pending = false;
+    }
+  };
+  head.append(title, ctx.ui.button("\u5237\u65B0\u8BCA\u65AD", { size: "sm", onClick: () => void refresh() }));
+  section.append(head, note, latest, earlier);
+  const timer = setInterval(() => {
+    if (!active() || ctx.signal.aborted) stop();
+    else if (!document.hidden) void refresh();
+  }, 5e3);
+  function stop() {
+    clearInterval(timer);
+    ctx.signal.removeEventListener("abort", stop);
+  }
+  ctx.signal.addEventListener("abort", stop, { once: true });
+  void refresh();
+  return section;
+}
 var sensePanel = {
   mount(ctx) {
     const ui = ctx.ui;
@@ -2312,6 +2376,7 @@ var sensePanel = {
             row.append(inlineCheck(animation, !!values[animation.key], (on) => {
               fields.hidden = !on;
             }), fields);
+            row.appendChild(animationDiagnostics(ctx, () => gen === generation && openKey === "vision"));
             body.appendChild(row);
           }
         }

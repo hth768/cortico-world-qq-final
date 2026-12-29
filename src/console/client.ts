@@ -4,6 +4,7 @@ import type {
   WebUiPanelContext,
   WebUiSheet,
 } from 'cortico/web/shared/client-panel.ts';
+import type { AnimationRecord } from '../animation-diagnostics.ts';
 
 type FieldDef = {
   key: string;
@@ -1599,6 +1600,71 @@ const VOICE_PROVIDER_NOTES: Record<string, string> = {
   voxcpm: '连接本地 VoxCPM2 服务，用自然语言描述音色。',
 };
 
+function animationDiagnostics(ctx: WebUiPanelContext, active: () => boolean): HTMLElement {
+  const section = document.createElement('section');
+  section.className = 'sense-animation-log';
+  const head = document.createElement('div');
+  const title = document.createElement('strong');
+  title.textContent = '动图诊断';
+  const note = document.createElement('div');
+  note.className = 'sense-animation-note';
+  note.textContent = '按编号与 Agent 收到的诊断对照。每 5 秒刷新，当前运行期间最多保留 20 条。';
+  const latest = document.createElement('div');
+  latest.setAttribute('aria-live', 'polite');
+  const earlier = document.createElement('details');
+  const summary = document.createElement('summary');
+  const history = document.createElement('div');
+  earlier.append(summary, history);
+  earlier.hidden = true;
+  const item = (record: AnimationRecord) => {
+    const row = document.createElement('article');
+    const badge = document.createElement('strong');
+    badge.dataset.state = record.outcome;
+    badge.textContent = record.outcome;
+    const meta = document.createElement('span');
+    meta.textContent = 'D' + record.id + ' · ' + record.source + ' · ' + new Date(record.at).toLocaleString('zh-CN', { hour12: false });
+    const text = document.createElement('div');
+    text.textContent = record.text;
+    row.append(badge, meta, text);
+    return row;
+  };
+  let pending = false;
+  let lastId = -1;
+  const refresh = async () => {
+    if (pending || ctx.signal.aborted || !active()) return;
+    pending = true;
+    try {
+      const rows = await ctx.invoke<AnimationRecord[]>('getAnimationDiagnostics', []);
+      if (ctx.signal.aborted || !active() || lastId === (rows[0]?.id ?? 0)) return;
+      if (rows.length) latest.replaceChildren(item(rows[0]));
+      else latest.textContent = '暂无记录。发送一张 GIF 或动画表情后，可在这里查看实际处理结果。';
+      earlier.hidden = rows.length < 2;
+      summary.textContent = '查看之前的 ' + Math.max(0, rows.length - 1) + ' 条';
+      history.replaceChildren(...rows.slice(1).map(item));
+      lastId = rows[0]?.id ?? 0;
+    } catch {
+      latest.textContent = '无法读取动图诊断，请稍后刷新。';
+      lastId = -1;
+      earlier.hidden = true;
+    } finally {
+      pending = false;
+    }
+  };
+  head.append(title, ctx.ui.button('刷新诊断', { size: 'sm', onClick: () => void refresh() }));
+  section.append(head, note, latest, earlier);
+  const timer = setInterval(() => {
+    if (!active() || ctx.signal.aborted) stop();
+    else if (!document.hidden) void refresh();
+  }, 5000);
+  function stop() {
+    clearInterval(timer);
+    ctx.signal.removeEventListener('abort', stop);
+  }
+  ctx.signal.addEventListener('abort', stop, { once: true });
+  void refresh();
+  return section;
+}
+
 const sensePanel: WebUiPanel = {
   mount(ctx: WebUiPanelContext) {
     const ui = ctx.ui;
@@ -2468,6 +2534,7 @@ const sensePanel: WebUiPanel = {
             appendField(limit, 'worlds.qqbot.vision.animationMaxFrames');
             fields.appendChild(limit);
             row.append(inlineCheck(animation, !!values[animation.key], on => { fields.hidden = !on; }), fields);
+            row.appendChild(animationDiagnostics(ctx, () => gen === generation && openKey === 'vision'));
             body.appendChild(row);
           }
         }

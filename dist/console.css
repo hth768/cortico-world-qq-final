@@ -882,6 +882,44 @@
   background: var(--sheet-2, #f2f3f2);
 }
 
+.sense-animation-log {
+  border-top: 1px solid var(--line, #e2dfe8);
+  padding: 10px 0 12px;
+  font-size: 13px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+
+.sense-animation-log > div:first-child {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.sense-animation-log .sense-animation-note,
+.sense-animation-log article span {
+  color: var(--muted, #666);
+  font-size: 12px;
+}
+
+.sense-animation-log .sense-animation-note { margin: 3px 0 8px; }
+.sense-animation-log summary { margin-top: 6px; cursor: pointer; }
+.sense-animation-log details > div { max-height: 280px; overflow-y: auto; }
+.sense-animation-log details article { border-top: 1px solid var(--line, #e2dfe8); padding: 8px 0; }
+.sense-animation-log article > div { margin-top: 4px; }
+.sense-animation-log article strong {
+  display: inline-block;
+  margin-right: 8px;
+  padding: 0 7px;
+  border-radius: 6px;
+  font-size: 12px;
+  background: color-mix(in srgb, #22a377 16%, transparent);
+}
+.sense-animation-log [data-state="关键帧"] { background: color-mix(in srgb, #6487e8 18%, transparent); }
+.sense-animation-log [data-state="静态预览"] { background: color-mix(in srgb, #eba12f 22%, transparent); }
+.sense-animation-log [data-state="未提供"] { background: color-mix(in srgb, #e46868 18%, transparent); }
+
 .sense-sticker-system {
   margin-bottom: 16px;
 }

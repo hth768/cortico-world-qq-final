@@ -1,5 +1,6 @@
 import { randomUUID, createHash } from 'node:crypto';
 import { renderIncoming } from './normalize.ts';
+import { animationHint } from './animation-diagnostics.ts';
 import type { OneBotMessage, OneBotSegment, QQSenderBrief } from './types.ts';
 
 // OneBot IDs may be reused. Reconnect duplicates must match the original event.
@@ -46,7 +47,7 @@ export class QuoteCache {
     for (const s of parts) {
       if (s.type !== 'image' && s.type !== 'sticker') continue;
       const url = [s.data.url, s.data.file].find(v => v && v.length <= 4096 && /^https?:\/\//i.test(v));
-      images.push({ type: s.type, data: { file: '', url } });
+      images.push({ type: s.type, data: { file: '', url, ...(animationHint(s.data) ? { summary: '[动画表情]' } : {}) } });
       if (images.length === 8) break;
     }
     this.entries.delete(key);

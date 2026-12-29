@@ -28,6 +28,7 @@ test('四个面板用 Cortico 控件完成设置、诊断和事件查看', async
   const root = win.document.querySelector('main');
   const memo = {get: (_key: string, value: unknown) => value, set() {}};
   const writes: any[] = [];
+  let animationRecords: unknown[] | undefined;
   let requests: string[] = [];
   let stream: any;
   let ctrl = new win.AbortController();
@@ -41,6 +42,7 @@ test('四个面板用 Cortico 控件完成设置、诊断和事件查看', async
     consoleUi.panels[id].mount({root, ui, memo, signal:ctrl.signal, language:'zh',
       invoke: async (method: string, args: unknown[] = []) => {
         requests.push(method);
+        if (method === 'getAnimationDiagnostics' && animationRecords) return animationRecords;
         if (method === 'getVoiceState') return { ttsReady: 'ready' };
         if (method === 'getAsrModelState') return { engine:'funasr', modelPresent:true, download:{phase:'idle',log:['测试下载日志']} };
         if (method === 'downloadAsrModel') return '已校验';
@@ -116,6 +118,20 @@ test('四个面板用 Cortico 控件完成设置、诊断和事件查看', async
   await mount('sense');
   select('button','辅助视觉').click(); await settle();
   const animate = select('label', '动图理解').querySelector('input')!;
+  const log = root.querySelector('.sense-animation-log')!;
+  assert.equal(log.closest('[hidden], details:not([open])'), null);
+  assert.match(log.textContent, /动图诊断.*暂无记录/);
+  assert.ok(requests.includes('getAnimationDiagnostics'));
+  animationRecords = [
+    { id: 2, source: '转发', at: Date.now(), outcome: '静态预览', text: 'GIF · 找不到可用的 FFmpeg' },
+    { id: 1, source: '聊天', at: Date.now(), outcome: '关键帧', text: '原图 31 帧 · 1 张拼图 <img>' },
+  ];
+  select('button', '刷新诊断').click(); await settle();
+  assert.match(log.querySelector('article').textContent, /静态预览.*D2.*转发.*FFmpeg/);
+  assert.equal(log.querySelector('details').hidden, false);
+  assert.match(log.querySelector('details').textContent, /D1.*聊天.*31 帧.*<img>/);
+  assert.equal(log.querySelector('img'), null);
+  assert.equal(log.querySelectorAll('article').length, 2);
   assert.equal(animate.checked, false);
   assert.equal(animate.closest('[hidden], details:not([open])'), null);
   animate.click(); await settle();

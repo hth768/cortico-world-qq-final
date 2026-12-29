@@ -9,6 +9,7 @@ import { existsSync, readFileSync, writeFileSync, readdirSync, openSync, statSyn
 import { tmpdir } from 'node:os';
 import { animationMime, imageAttachments } from './image-attachments.ts';
 import type { AnimationPreview } from './animation.ts';
+import { AnimationDiagnostic, AnimationHistory } from './animation-diagnostics.ts';
 import { avatarFile, listAvatarImages, readAvatarImage } from './avatar.ts';
 import { prepareVoiceFile } from './voice-file.ts';
 import sharp from 'sharp';
@@ -169,8 +170,9 @@ export class QQWorld implements World {
   /** 最近收到的图片 URL 缓冲（供 qq_view_image 主动重看，无需事件里带 URL）。 */
   // 只缓存本账号已实际处理过的最近 50 条媒体消息，按会话和 QQ 消息号定位。
   private readonly stickerSources = new Map<string, (string | null)[]>();
-  private readonly recentImages: Array<{ url: string; conv: string; at: number }> = [];
+  private readonly recentImages: Array<{ url: string; conv: string; at: number; animated: boolean }> = [];
   private vision: Vision;
+  private readonly animationHistory = new AnimationHistory();
   private videos: VideoStore | null = null;
   private stickers: StickerStore | null = null;
   private images: ImageStore | null = null;
@@ -1918,41 +1920,47 @@ export class QQWorld implements World {
     const fileResults: (FileMeta | null)[] = [];
     for (const s of segs) {
       if (s.type === 'image' || s.type === 'sticker') {
+        const diagnostic = new AnimationDiagnostic('聊天', s.data);
         const url = [s.data.url, s.data.file].find((value): value is string => !!value && isPublicFileUrl(value));
-        if (!url) continue;
-        this.recentImages.push({ url, conv: conv.address, at: Date.now() });
+        if (!url) {
+          text += this.animationHistory.finish(diagnostic, '未提供画面', '协议端未提供可用的图片地址');
+          continue;
+        }
+        const recent = { url, conv: conv.address, at: Date.now(), animated: diagnostic.suspected };
+        this.recentImages.push(recent);
         if (this.recentImages.length > 50) this.recentImages.shift();
         const mime = this.config.deliverImageAttachments && this.previewMime(host);
         let prepared: VisionPreview | undefined;
+        let attached = false;
         if (mime) {
-          const bytes = await this.fetchBytes(url);
+          const bytes = await this.fetchBytes(url, 'follow', diagnostic);
           if (bytes) {
             text += await this.archiveAnimation(bytes, 'qq-image', conv, ev.message_id, ev.self_id ?? selfId, receiveMode);
             try {
-              const preview = await this.previewImage(bytes, 'qq-image', mime);
-              if (preview.hint) text += '\n[' + preview.hint + ']';
-              if (this.config.vision.enabled && this.config.vision.animationEnabled && animationMime(bytes)) {
+              const preview = await this.previewImage(bytes, 'qq-image', diagnostic, mime);
+              if (this.config.vision.enabled && (diagnostic.format || diagnostic.suspected)) {
                 prepared = preview.animation ?? { images: preview.parts.map(part => part.bytes), mime };
               }
               blobs.push(...preview.parts);
+              attached = true;
             } catch (e) { text += '\n[图片解码失败，未能作为附件提供]'; this.log.warn('图片附件处理失败', { err: String(e) }); }
           }
         }
-        if (this.config.vision.enabled && !this.host?.isPaused?.()) {
+        const auxiliary = this.config.vision.enabled && !this.host?.isPaused?.();
+        if (auxiliary) {
           try {
-            const descP = Promise.resolve(this.vision.register(url, Date.now() + 60_000, prepared));
-            const desc = await Promise.race([
-              descP,
-              new Promise<string | null>((res) => setTimeout(() => res(null), 2_500)),
-            ]);
+            const desc = await this.waitForImage(this.vision.register(url, Date.now() + 60_000, prepared, diagnostic), diagnostic);
             if (desc) {
               if (text) text += '\n';
               text += `[图片内容（${conv.label}）]：${desc}`;
             }
           } catch (e) {
+            diagnostic.auxiliary = '辅助视觉处理失败';
             this.log.warn('图片视觉描述失败 ' + String(e));
           }
         }
+        text += this.finishAnimation(diagnostic, attached, auxiliary, !!mime);
+        recent.animated ||= !!diagnostic.format;
         // 图片作为表情包收藏：该图片本身就得是表情（NapCat 推来的表情包常是 image 段，
         // 但 subType 往往为 null，仅靠 subType 会漏采；故同时认 summary 里的表情标记）。
         if (this.config.sticker.enabled && this.stickers) {
@@ -2161,30 +2169,32 @@ export class QQWorld implements World {
       const blobs: BlobInput[] = [];
       for (const seg of quotedSegments) {
         if (seg.type !== 'image' && seg.type !== 'sticker') continue;
+        const diagnostic = new AnimationDiagnostic('引用', seg.data);
         const url = (seg.data as { url?: string }).url;
-        if (!url || !/^https?:\/\//i.test(url)) continue;
+        if (!url || !/^https?:\/\//i.test(url)) {
+          text += this.animationHistory.finish(diagnostic, '未提供画面', '引用消息缺少图片地址');
+          continue;
+        }
         let attached = false;
         const mime = this.config.deliverImageAttachments && this.host && this.previewMime(this.host);
         if (mime) {
-          const bytes = await this.fetchBytes(url);
+          const bytes = await this.fetchBytes(url, 'follow', diagnostic);
           if (bytes) {
             text += await this.archiveAnimation(bytes, 'qq-quoted-image', conv, rid, selfId, receiveMode);
             try {
-              const preview = await this.previewImage(bytes, 'qq-quoted-image', mime);
-              if (preview.hint) text += '\n[' + preview.hint + ']';
+              const preview = await this.previewImage(bytes, 'qq-quoted-image', diagnostic, mime);
               blobs.push(...preview.parts);
               attached = true;
             } catch (e) { this.log.warn('引用图片附件处理失败', { err: String(e) }); }
           }
         }
-        if (!attached && this.config.vision.enabled && !this.host?.isPaused?.()) {
-          const desc = await Promise.race([
-            Promise.resolve(this.vision.register(url, Date.now() + 60_000)),
-            new Promise<string | null>((resolve) => setTimeout(() => resolve(null), 2_500)),
-          ]);
+        const auxiliary = !attached && this.config.vision.enabled && !this.host?.isPaused?.();
+        if (auxiliary) {
+          const desc = await this.waitForImage(this.vision.register(url, Date.now() + 60_000, undefined, diagnostic), diagnostic);
           const clean = desc ? this.cleanVideoDescription(desc) : '';
           if (clean) text += `${text ? '\n' : ''}[引用图片内容]：${clean}`;
         }
+        text += this.finishAnimation(diagnostic, attached, auxiliary, !!mime);
       }
       return { text: text || '', ref, userId, blobs: blobs.length ? blobs : undefined };
     } catch (e) {
@@ -2482,18 +2492,37 @@ export class QQWorld implements World {
     if (host.modelFacts.accepts('image/png')) return 'image/png';
   }
 
-  private async previewImage(bytes: Uint8Array, label: string, mime?: AnimationPreview['mime']) {
-    const animation = this.config.vision.animationEnabled && !this.host?.isPaused?.()
-      ? await this.vision.previewAnimation(bytes, mime) : null;
+  private async waitForImage(request: Promise<string | null> | null, diagnostic: AnimationDiagnostic) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([request, new Promise<null>(resolve => {
+        timer = setTimeout(() => { diagnostic.auxiliary = '辅助视觉在 2.5 秒内未返回描述'; resolve(null); }, 2500);
+      })]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private finishAnimation(d: AnimationDiagnostic, attached: boolean, auxiliary: boolean, attempted: boolean): string {
+    if (attached) return this.animationHistory.finish(d, '主模型附件');
+    if (auxiliary) return this.animationHistory.finish(d, '辅助视觉');
+    const reason = attempted ? d.downloadFailure || (d.format ? '静态预览解码失败' : '图片下载或解码失败')
+      : this.host?.isPaused?.() ? '宿主暂停中'
+      : this.config.deliverImageAttachments ? '主模型不接收图片，辅助视觉未开启' : '主模型识图和辅助视觉均未开启';
+    return this.animationHistory.finish(d, '未提供画面', reason);
+  }
+
+  private async previewImage(bytes: Uint8Array, label: string, diagnostic: AnimationDiagnostic, mime?: AnimationPreview['mime']) {
+    const animation = diagnostic.suspected || animationMime(bytes)
+      ? await this.vision.previewAnimation(bytes, mime, diagnostic, this.host?.isPaused?.()) : null;
     if (animation) {
       const parts = animation.images.map((data, i) => ({
         name: label + '-frames-' + (i + 1), bytes: data, mime: animation.mime,
         fallbackText: `[动图拼图 ${i + 1}/${animation.images.length}]`,
       }));
-      return { parts, animation, hint: animation.hint };
+      return { parts, animation };
     }
-    const hint = this.config.vision.animationEnabled && animationMime(bytes) ? '仅提供静态预览，未取得连续画面' : '';
-    return { parts: await imageAttachments(bytes, label, mime), animation: undefined, hint };
+    return { parts: await imageAttachments(bytes, label, mime), animation: undefined };
   }
 
   private async archiveAnimation(
@@ -2527,15 +2556,17 @@ export class QQWorld implements World {
     const selfId = this.identity?.selfId;
     const receiveMode = this.config.receiveMode;
     const video = seg.type === 'video';
+    const diagnostic = new AnimationDiagnostic('转发', video ? {} : seg.data);
+    const skipped = (reason: string) => marker + (this.animationHistory.finish(diagnostic, '未提供画面', reason) || '（' + reason + '）');
     const kind = video ? '视频' : '图片';
     let marker = `[${kind} ${label}]`;
     const attach = !video && this.config.deliverImageAttachments;
     const mime = attach ? this.previewMime(host) : undefined;
     const auxiliary = this.config.vision.enabled && !this.host?.isPaused?.();
     if (video && (!this.config.vision.videoEnabled || !this.videos)) return marker;
-    if (!video && !mime && !auxiliary) return marker;
+    if (!video && !mime && !auxiliary) return marker + this.finishAnimation(diagnostic, false, false, false);
     const key = video ? 'videos' : 'images';
-    if (budget[key] <= 0) return marker + '（已达本卡片处理上限）';
+    if (budget[key] <= 0) return skipped('已达本卡片处理上限');
     budget[key]--;
     try {
       let url = qqMediaUrl(seg.data.url) ?? qqMediaUrl(seg.data.file);
@@ -2548,10 +2579,10 @@ export class QQWorld implements World {
           url = qqMediaUrl(result?.url);
         }
       }
-      if (!url) return marker + '（未取得可用的 QQ 媒体地址）';
+      if (!url) return skipped('未取得可用的 QQ 媒体地址');
       if (video) return marker + (await this.renderVideo(url, host, blobs, files, label, budget));
-      const bytes = await this.fetchBytes(url, 'error');
-      if (!bytes) return marker + '（图片下载失败）';
+      const bytes = await this.fetchBytes(url, 'error', diagnostic);
+      if (!bytes) return skipped((diagnostic.suspected && diagnostic.downloadFailure) || '图片下载失败');
       const archiveOriginal = async () => {
         if (!attach) return;
         if (bytes.byteLength > budget.bytes) {
@@ -2561,13 +2592,13 @@ export class QQWorld implements World {
         const ref = await this.archiveAnimation(bytes, label, conv, messageId, selfId, receiveMode);
         if (ref) { marker += ref; budget.bytes -= bytes.byteLength; }
       };
-      const { parts, animation, hint } = await this.previewImage(bytes, label, mime);
+      const { parts, animation } = await this.previewImage(bytes, label, diagnostic, mime);
       if (mime) {
         const size = parts.reduce((sum, part) => sum + part.bytes.byteLength, 0);
-        if (size > budget.bytes) return marker + '（超出本卡片附件大小上限）';
+        if (size > budget.bytes) return skipped('超出本卡片附件大小上限');
         budget.bytes -= size;
         await archiveOriginal();
-        if (hint) marker += '（' + hint + '）';
+        marker += this.animationHistory.finish(diagnostic, '主模型附件');
         for (const part of parts) blobs.push({ ...part, fallbackText: marker + part.fallbackText });
         if (animation) return marker + '（附图 ' + parts.map(p => p.name).join('、') + '）';
         return marker + `（附图 ${parts[0].name}${parts.length > 1 ? ` 起，共 ${parts.length} 幅，按从上到下顺序` : ''}）`;
@@ -2575,16 +2606,18 @@ export class QQWorld implements World {
       await archiveOriginal();
       if (animation) {
         const desc = await this.vision.describePreview(animation);
-        return marker + ' ' + (desc ? this.cleanVideoDescription(desc) : '未取得描述');
+        if (!desc) diagnostic.auxiliary = '辅助视觉未取得描述';
+        return marker + this.animationHistory.finish(diagnostic, '辅助视觉') + ' ' + (desc ? this.cleanVideoDescription(desc) : '未取得描述');
       }
       const descriptions: string[] = [];
       for (const part of parts) {
         const desc = await this.vision.describeImageBytes(part.bytes, part.mime);
+        if (!desc) diagnostic.auxiliary = '辅助视觉未取得描述';
         descriptions.push(desc ? this.cleanVideoDescription(desc) : '未取得描述');
       }
-      return marker + ' ' + descriptions.join(' / ');
+      return marker + this.animationHistory.finish(diagnostic, '辅助视觉') + ' ' + descriptions.join(' / ');
     } catch {
-      return marker + `（${kind}读取失败）`;
+      return skipped(kind + '读取失败');
     }
   }
 
@@ -3916,14 +3949,18 @@ export class QQWorld implements World {
           );
         }
         let url = typeof args.url === 'string' && args.url.trim() ? args.url.trim() : '';
+        const diagnostic = new AnimationDiagnostic('重看', { url });
         if (!url) {
           const idx = typeof args.index === 'number' && Number.isFinite(args.index) ? args.index : this.recentImages.length - 1;
           const rec = this.recentImages[idx];
           if (!rec) return '还没有收到过任何图片，无法查看。';
           url = rec.url;
+          diagnostic.suspected = rec.animated;
         }
-        const desc = await this.vision.viewImage(url);
-        return desc ? `图片描述：${desc}` : '看图失败（下载或视觉端点异常，可稍后重试）。';
+        const desc = await this.vision.viewImage(url, diagnostic);
+        if (!desc) diagnostic.auxiliary ||= '辅助视觉未取得描述';
+        return (desc ? `图片描述：${desc}` : '看图失败（下载或视觉端点异常，可稍后重试）。')
+          + this.animationHistory.finish(diagnostic, '辅助视觉');
       },
     };
 
@@ -4782,7 +4819,7 @@ export class QQWorld implements World {
     const panels: WorldPanelDecl[] = [
       { id: 'listen', title: '连接与监听', description: '按好友/群查看并切换监听；离线时可按号码编辑。', getMethods: ['getListenOverview', 'config', 'restartConnection', 'getReverseToken'] },
       { id: 'delivery', title: '接收与发送', description: '选择消息投递模式，并按模式编辑专属设置与共通项。', getMethods: ['config'] },
-      { id: 'sense', title: '感知与行动', description: '表情收发、自动拆句、视觉、主动说话、语音收发、群管理员、QQ空间、作息与到点提醒的概览入口。', getMethods: ['config', 'getVoiceState', 'getAsrModelState'] },
+      { id: 'sense', title: '感知与行动', description: '表情收发、自动拆句、视觉、主动说话、语音收发、群管理员、QQ空间、作息与到点提醒的概览入口。', getMethods: ['config', 'getVoiceState', 'getAsrModelState', 'getAnimationDiagnostics'] },
       { id: 'records', title: '事件与记录', description: 'QQ 消息与通知的实时事件流。', getMethods: ['getWakeLogPath'] },
     ];
     return {
@@ -5050,6 +5087,7 @@ export class QQWorld implements World {
       return this.getWakeLogPath();
     }
     if (panel === 'sense') {
+      if (method === 'getAnimationDiagnostics') return this.animationHistory.recent();
       if (method === 'getVoiceState') return this.getVoiceState();
       if (method === 'getAsrModelState') return this.getAsrModelState();
       if (method === 'downloadAsrModel') return this.downloadAsrModel();
@@ -5164,9 +5202,11 @@ export class QQWorld implements World {
   }
 
   // ---- 工具：抓取与解码 ----
-  private async fetchBytes(url: string, redirect: RequestRedirect = 'follow'): Promise<Uint8Array | null> {
+  private async fetchBytes(url: string, redirect: RequestRedirect = 'follow', diagnostic?: AnimationDiagnostic): Promise<Uint8Array | null> {
     if (!isPublicFileUrl(url)) return null;
-    return downloadBytes(url, 8 * 1024 * 1024, 20_000, redirect);
+    return downloadBytes(url, 8 * 1024 * 1024, 20_000, redirect, reason => {
+      if (diagnostic) diagnostic.downloadFailure = reason;
+    });
   }
 
   /** 从文件消息段/群文件通知中解析协议端提供的公开下载地址。绝不接受 file:// 或本机路径。 */

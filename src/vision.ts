@@ -1,7 +1,8 @@
 import { downloadBytes } from './download.ts';
 import type { Logger } from 'cortico/core/types.ts';
 import type { QQWorldConfig } from './config.ts';
-import { animationPreview, type AnimationPreview } from './animation.ts';
+import { AnimationError, animationPreview, type AnimationPreview } from './animation.ts';
+import { AnimationDiagnostic } from './animation-diagnostics.ts';
 import { animationMime, imageAttachments } from './image-attachments.ts';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync, appendFileSync } from 'node:fs';
@@ -27,6 +28,7 @@ interface ImageJob {
   url: string;
   expireAt: number;
   preview?: VisionPreview;
+  diagnostic: AnimationDiagnostic;
   resolve: (s: string | null) => void;
 }
 
@@ -82,39 +84,43 @@ export class Vision {
   }
 
   /** 主模型与辅助视觉共用的动图预览，独立于辅助模型开关。 */
-  async previewAnimation(bytes: Uint8Array, mime?: AnimationPreview['mime']): Promise<AnimationPreview | null> {
-    if (!this.cfg.animationEnabled || this.extracting >= this.cfg.maxConcurrent) return null;
-    this.extracting++;
+  async previewAnimation(bytes: Uint8Array, mime?: AnimationPreview['mime'],
+    diagnostic = new AnimationDiagnostic('聊天'), paused = false): Promise<AnimationPreview | null> {
+    const skip = paused ? '宿主暂停中' : this.extracting >= this.cfg.maxConcurrent ? '动图处理并发已满' : '';
+    const reserve = this.cfg.animationEnabled && !skip;
+    if (reserve) this.extracting++;
     try {
-      return await animationPreview(bytes, this.ffmpeg, this.cfg, mime);
+      return await animationPreview(bytes, this.ffmpeg, this.cfg, mime, diagnostic, skip);
     } catch (err) {
+      diagnostic.reason = err instanceof AnimationError ? err.message : '动图读取或拼图失败';
       this.log.warn('动图抽帧失败，沿用静态预览', { err: String(err) });
       return null;
     } finally {
-      this.extracting--;
+      if (reserve) this.extracting--;
     }
   }
 
   /** 仅使用辅助视觉时也按相同顺序看动图，抽帧失败则提供合法的静态 JPEG。 */
-  private async loadPreview(url: string): Promise<VisionPreview | null> {
-    const bytes = await this.fetchBytes(url);
-    if (!bytes) return null;
-    if (!this.cfg.animationEnabled || !animationMime(bytes)) return { images: [bytes], mime: 'image/jpeg' };
-    const animation = await this.previewAnimation(bytes);
+  private async loadPreview(url: string, diagnostic: AnimationDiagnostic): Promise<VisionPreview | null> {
+    const bytes = await this.fetchBytes(url, diagnostic);
+    if (!bytes) { diagnostic.auxiliary = diagnostic.downloadFailure || '辅助视觉下载失败'; return null; }
+    if (!diagnostic.suspected && !animationMime(bytes)) return { images: [bytes], mime: 'image/jpeg' };
+    const animation = await this.previewAnimation(bytes, 'image/jpeg', diagnostic);
     if (animation) return animation;
     try {
       const parts = await imageAttachments(bytes, 'qq-image');
       return { images: parts.map(p => p.bytes), mime: 'image/jpeg' };
     }
-    catch { return null; }
+    catch { diagnostic.auxiliary = '辅助视觉无法解码静态预览'; return null; }
   }
 
   /** 注册一张待描述图片；已有预览时复用，避免重复下载和抽帧。 */
-  register(url: string, expireAt: number, preview?: VisionPreview): Promise<string | null> | null {
+  register(url: string, expireAt: number, preview?: VisionPreview,
+    diagnostic = new AnimationDiagnostic('聊天', { url })): Promise<string | null> | null {
     if (!this.cfg.enabled) return null;
-    if (this.inflight >= this.cfg.maxConcurrent) return null;
+    if (this.inflight >= this.cfg.maxConcurrent) { diagnostic.auxiliary = '辅助视觉并发已满'; return null; }
     return new Promise<string | null>((resolve) => {
-      this.queue.push({ url, expireAt, resolve, preview });
+      this.queue.push({ url, expireAt, resolve, preview, diagnostic });
       this.pump();
     });
   }
@@ -133,7 +139,7 @@ export class Vision {
   private async process(job: ImageJob): Promise<void> {
     const t0 = Date.now();
     try {
-      const preview = job.preview ?? await this.loadPreview(job.url);
+      const preview = job.preview ?? await this.loadPreview(job.url, job.diagnostic);
       if (!preview) {
         this.account('', 0, false, Date.now() - t0);
         return job.resolve(null);
@@ -141,10 +147,12 @@ export class Vision {
       const { sha, size } = previewStats(preview);
       const prev = this.seen.get(sha);
       if (prev !== undefined && Date.now() - prev < 6 * 3600_000) {
+        job.diagnostic.auxiliary = '辅助视觉跳过重复图片';
         this.account(sha, size, false, Date.now() - t0); // 内容去重：同图 6h 内不再算一次
         return job.resolve(null);
       }
       const desc = await this.describe(preview);
+      if (!desc) job.diagnostic.auxiliary = '辅助视觉未取得描述';
       if (desc) {
         this.seen.set(sha, Date.now());
         this.saveSeenDebounced();
@@ -152,15 +160,16 @@ export class Vision {
       this.account(sha, size, !!desc, Date.now() - t0);
       job.resolve(desc);
     } catch (e) {
+      job.diagnostic.auxiliary = '辅助视觉处理失败';
       this.log.warn('视觉描述失败', { err: String(e) });
       job.resolve(null);
     }
   }
 
   /** 主动重看一张图片（qq_view_image 用）：绕过去重，重新向 VLM 取描述。 */
-  async viewImage(url: string): Promise<string | null> {
+  async viewImage(url: string, diagnostic = new AnimationDiagnostic('重看', { url })): Promise<string | null> {
     const t0 = Date.now();
-    const preview = await this.loadPreview(url);
+    const preview = await this.loadPreview(url, diagnostic);
     if (!preview) {
       this.account('', 0, false, Date.now() - t0);
       return null;
@@ -223,8 +232,8 @@ export class Vision {
     }
   }
 
-  private async fetchBytes(url: string): Promise<Uint8Array | null> {
-    return downloadBytes(url, this.cfg.maxBytes, this.cfg.timeoutMs);
+  private async fetchBytes(url: string, diagnostic: AnimationDiagnostic): Promise<Uint8Array | null> {
+    return downloadBytes(url, this.cfg.maxBytes, this.cfg.timeoutMs, 'follow', reason => { diagnostic.downloadFailure = reason; });
   }
 
   private async describe({ images, mime, hint }: VisionPreview): Promise<string | null> {

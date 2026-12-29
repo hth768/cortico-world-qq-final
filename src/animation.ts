@@ -1,12 +1,17 @@
 import { execFile } from 'node:child_process';
 import sharp from 'sharp';
 import { animationInfo } from './image-attachments.ts';
+import { AnimationDiagnostic, READ_FRAMES } from './animation-diagnostics.ts';
 import type { QQWorldConfig } from './config.ts';
 
 const THUMB = 24;
 const GAP = 4;
 const MAX_PIXELS = 16 * 1024 * 1024;
 const FORMAT = { 'image/gif': 'gif', 'image/webp': 'webp_anim', 'image/apng': 'apng' };
+const LABEL = { 'image/gif': 'GIF', 'image/webp': 'WebP', 'image/apng': 'APNG' };
+
+/** 仅这些由本模块生成的错误可直接展示，避免暴露文件路径或子进程输出。 */
+export class AnimationError extends Error {}
 
 export interface AnimationPreview {
   images: Buffer[];
@@ -35,8 +40,8 @@ async function extract(bytes: Uint8Array, format: string, candidates: string[], 
       }, (err, stdout) => {
         // 仅找不到程序时换下一个路径，超时或格式损坏时不重复解码。
         if (err?.code === 'ENOENT' || err?.code === 'EACCES') return resolve(null);
-        if (err) return reject(new Error(err.killed ? 'FFmpeg 抽帧超时或输出超限' : 'FFmpeg 无法解码 ' + format));
-        if (stdout.length !== expected) return reject(new Error('FFmpeg 返回的动图帧不完整'));
+        if (err) return reject(new AnimationError(err.killed ? 'FFmpeg 抽帧超时或输出超限' : 'FFmpeg 无法解码 ' + format));
+        if (stdout.length !== expected) return reject(new AnimationError('FFmpeg 返回的动图帧不完整'));
         resolve(stdout);
       });
       child.stdin?.on('error', () => { /* 解码器提前退出会关闭管道，由回调判断结果。 */ });
@@ -44,7 +49,7 @@ async function extract(bytes: Uint8Array, format: string, candidates: string[], 
     });
     if (output) return output;
   }
-  throw new Error('找不到可用的 FFmpeg，请检查「语音收发」中的 ffmpeg 路径');
+  throw new AnimationError('找不到可用的 FFmpeg，请检查「语音收发」中的 ffmpeg 路径');
 }
 
 /** 保留首尾。各时间段优先选偏离前后画面平滑过渡最明显的一帧，变化轻微时保持等距。 */
@@ -93,18 +98,30 @@ async function makeSheet(raw: Buffer, count: number, side: number, mime: Animati
 
 export async function animationPreview(
   bytes: Uint8Array, candidates: string[], cfg: QQWorldConfig['vision'], mime: AnimationPreview['mime'] = 'image/jpeg',
+  diagnostic = new AnimationDiagnostic('聊天'), skipReason = '',
 ): Promise<AnimationPreview | null> {
   const info = animationInfo(bytes);
-  if (!info || bytes.byteLength > 8 * 1024 * 1024) return null;
+  if (!info) {
+    diagnostic.staticInput(bytes);
+    return null;
+  }
+  diagnostic.format = LABEL[info.mime];
+  const skip = (reason: string) => { diagnostic.reason = reason; return null; };
+  if (bytes.byteLength > 8 * 1024 * 1024) return skip('超过 8 MiB 动图上限');
   const metadata = await sharp(bytes, { limitInputPixels: MAX_PIXELS }).metadata();
   // libvips 只读 APNG 的默认图，动画帧数取自 acTL。
   const total = info.frames ?? metadata.pages ?? 1;
-  if (total < 2 || total > 1000 || metadata.width * metadata.height * total > 256 * 1024 * 1024) return null;
+  diagnostic.total = total;
+  if (total < 2) return skip('文件只有一帧');
+  if (!cfg.animationEnabled) return skip('动图理解未开启');
+  if (skipReason) return skip(skipReason);
+  if (total > 1000) return skip('超过 1000 帧解码上限');
+  if (metadata.width * metadata.height * total > 256 * 1024 * 1024) return skip('超过动图解码像素上限');
   // 热更新也可能来自宿主配置文件，使用前再确保循环步长和输出规模有界。
   const perSheet = cfg.animationFramesPerSheet;
   const limit = cfg.animationMaxFrames;
   if (!Number.isInteger(perSheet) || perSheet < 2 || perSheet > 12
-    || !Number.isInteger(limit) || limit < 2 || limit > 120) return null;
+    || !Number.isInteger(limit) || limit < 2 || limit > 120) return skip('动图帧数设置超出范围');
   const full = cfg.animationMode === 'full';
   const count = Math.min(total, full ? limit : perSheet);
   const format = FORMAT[info.mime];
@@ -120,7 +137,9 @@ export async function animationPreview(
   for (let i = 0; i < count; i += perSheet) {
     images.push(await makeSheet(raw.subarray(i * side * side * 4), Math.min(perSheet, count - i), side, mime));
   }
-  const coverage = frames ? `原图 ${total} 帧，${full ? '超过上限，' : ''}选取关键帧` : '已包含全部画面';
-  const order = images.length > 1 ? `按附件顺序共 ${images.length} 张拼图，每张最多 ${perSheet} 帧，` : '';
-  return { images, mime, hint: `动图抽帧，共 ${count} 帧（${coverage}），${order}按从左到右、从上到下的顺序阅读` };
+  const coverage = frames ? `原图 ${total} 帧，${full ? '超过上限 ' + limit + ' 帧，' : ''}选取关键帧` : '已包含全部画面';
+  const order = images.length > 1 ? `按附件顺序共 ${images.length} 张拼图，每张最多 ${perSheet} 帧` : '1 张拼图包含多个时间点';
+  diagnostic.extracted = count;
+  diagnostic.coverage = `动图抽帧，共 ${count} 帧（${coverage}），${order}`;
+  return { images, mime, hint: diagnostic.coverage + READ_FRAMES };
 }

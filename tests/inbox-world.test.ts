@@ -1666,6 +1666,7 @@ test('动画表情归档原始双帧 GIF，消息只携带 JPEG 预览和原件�
   assert.equal((await sharp(f.wakes()[0].blobs[0].bytes).metadata()).format, 'jpeg');
   assert.equal((await sharp(f.wakes()[0].blobs[0].bytes).metadata()).width, 1);
   assert.doesNotMatch(f.wakes()[0].text, /动图抽帧/);
+  assert.match(f.wakes()[0].text, /动图诊断 D1.*GIF.*原图 2 帧.*仅提供静态预览.*动图理解未开启/);
 
   const webp = await sharp(gif, { animated: true }).webp().toBuffer();
   assert.equal(animationMime(webp), 'image/webp');
@@ -1688,7 +1689,64 @@ test('动图理解缺少 FFmpeg 时回退首帧，保留原件，静态图按原
   const result = f.wakes()[0];
   assert.doesNotMatch(result.text, /动图抽帧/);
   assert.match(result.text, /仅提供静态预览/);
+  assert.match(result.text, /找不到可用的 FFmpeg/);
+  const reports = await f.world.webUi().invoke('sense', 'getAnimationDiagnostics', []);
+  assert.equal(reports.length, 1, '正常 PNG 不生成动图提示');
+  assert.equal(reports[0].outcome, '静态预览');
+  assert.ok(result.text.includes(reports[0].text));
+  assert.doesNotMatch(JSON.stringify(reports), /example\.com|qq-final-no-such-ffmpeg-binary/);
   assert.deepEqual(await Promise.all(result.blobs.map(async (b: any) => (await sharp(b.bytes).metadata()).width)), [1, 37]);
+});
+
+test('动图诊断区分静态缩略图、单帧文件和并发占满，引用沿用动图标记', async t => {
+  const f = fixture(t, 'passive', { inputMinIntervalSec: 0, vision: { animationEnabled: true } });
+  const thumb = await sharp(doubleFrameGif).jpeg().toBuffer();
+  const one = await sharp(doubleFrameGif).gif().toBuffer();
+  const url = 'https://gchat.qpic.cn/content?key=private-value';
+  const send = (id: number) => f.deliver(message(id, { message: [
+    { type: 'image', data: { url, file: 'secret.gif', summary: '[动画表情] 用户自定义内容' } },
+  ] }));
+  f.world.fetchBytes = async () => thumb;
+  await send(601);
+  assert.match(f.wakes()[0].text, /动图诊断 D1.*JPEG.*原图 1 帧.*下载内容为静图/);
+  const quoted = await f.world.resolveQuoted(601, f.world.ensureConv('group', 12345));
+  assert.match(quoted.text, /动图诊断 D2.*引用.*JPEG.*静图/);
+  f.world.fetchBytes = async () => one;
+  await send(602);
+  assert.match(f.wakes().at(-1).text, /GIF.*文件只有一帧/);
+  f.world.vision.extracting = 99;
+  f.world.fetchBytes = async () => doubleFrameGif;
+  await send(603);
+  assert.match(f.wakes().at(-1).text, /原图 2 帧.*并发已满/);
+  const reports = await f.world.webUi().invoke('sense', 'getAnimationDiagnostics', []);
+  assert.deepEqual(reports.map((r: any) => r.id), [4, 3, 2, 1]);
+  assert.doesNotMatch(JSON.stringify(reports), /secret|private-value|QQ:|用户自定义内容|https/);
+});
+
+test('动图未下载和不可见时在消息里说明原因，扩展页只保存最近 20 条', async t => {
+  const f = fixture(t, 'passive', { inputMinIntervalSec: 0 });
+  const api = f.world.webUi();
+  const recent = () => api.invoke('sense', 'getAnimationDiagnostics', []);
+  assert.ok(api.panels.find((p: any) => p.id === 'sense').getMethods.includes('getAnimationDiagnostics'));
+  assert.deepEqual(await recent(), []);
+  const send = (id: number, url?: string) => f.deliver(message(id, { message: [
+    { type: 'image', data: { url, file: 'face.gif' } },
+  ] }));
+  const url = 'https://gchat.qpic.cn/content';
+  t.mock.method(globalThis, 'fetch', async () => new Response('no', { status: 403 }));
+  await send(701, url);
+  assert.match(f.wakes().at(-1).text, /未提供画面.*帧数未知.*HTTP 403/);
+  assert.equal(f.wakes().at(-1).blobs, undefined);
+  f.world.host.modelFacts.accepts = () => false;
+  await send(702, url);
+  assert.match(f.wakes().at(-1).text, /主模型不接收图片/);
+  for (let i = 703; i <= 723; i++) await send(i);
+  const records = await recent();
+  assert.equal(records.length, 20);
+  assert.equal(records.at(-1).id, 4);
+  assert.equal(records[0].outcome, '未提供');
+  assert.match(f.wakes().at(-1).text, /动图诊断 D23.*未提供可用的图片地址/);
+  assert.ok(f.wakes().at(-1).text.includes(records[0].text));
 });
 
 test('动图开关即时生效，FFmpeg 预览覆盖聊天、引用和转发，保留原图并按模型选格式', { skip: !process.env.QQ_TEST_FFMPEG }, async t => {
@@ -1716,6 +1774,9 @@ test('动图开关即时生效，FFmpeg 预览覆盖聊天、引用和转发，�
   f.world.driver.getForwardMessages = async () => [{ sender: { nickname: '甲', user_id: 23456 }, content: [sticker] }];
   await f.world.lookupForward('animation', conv, 61);
   await check(f.events.find(e => e.type === 'qq.forward'), 'png');
+  const reports = await f.world.webUi().invoke('sense', 'getAnimationDiagnostics', []);
+  assert.deepEqual(reports.map((r: any) => r.source), ['转发', '引用', '聊天']);
+  assert.ok(reports.every((r: any) => r.outcome === '全部画面' && /1 张拼图包含多个时间点/.test(r.text)));
   f.config.vision.animationEnabled = false;
   const still = await f.world.resolveQuoted(60, conv);
   assert.equal((await sharp(still.blobs[0].bytes).metadata()).width, 1);
@@ -1745,6 +1806,8 @@ test('辅助视觉和主动重看都能按顺序看动图，主模型已经收�
   await send(63);
   assert.equal(f.wakes().length, 2);
   assert.match(f.wakes().at(-1).text, /黑色变为白色/);
+  assert.match(f.wakes().at(-1).text, /动图诊断 D2.*辅助视觉.*GIF.*共 2 帧/);
+  assert.doesNotMatch(f.wakes().at(-1).text, /逐格比较/);
   assert.deepEqual(requests[1], body);
   assert.equal(await f.world.vision.viewImage(url), '黑色变为白色');
   assert.deepEqual(requests[2], body);
@@ -1753,6 +1816,12 @@ test('辅助视觉和主动重看都能按顺序看动图，主模型已经收�
   assert.doesNotMatch(requests[3][0].text, /动图抽帧/);
   const still = Buffer.from(requests[3][1].image_url.url.split(',')[1], 'base64');
   assert.equal((await sharp(still).metadata()).width, 1);
+  const view = f.world.tools().find((tool: any) => tool.name === 'qq_view_image');
+  const rechecked = await view.handler({}, {});
+  assert.match(rechecked, /动图诊断 D3.*重看.*辅助视觉.*找不到可用的 FFmpeg/);
+  const records = await f.world.webUi().invoke('sense', 'getAnimationDiagnostics', []);
+  assert.ok(rechecked.includes(records[0].text));
+  assert.doesNotMatch(JSON.stringify(records), /黑色变为白色|example|qpic/);
 });
 
 // 原等距采样只会看到第 1、7、13、19、25、31 帧，正好错过第 14～18 帧的红色画面。
@@ -1808,6 +1877,11 @@ test('关键帧捕捉短暂变化，完整模式按序交付所有 31 帧，超�
   const forward = f.events.find(e => e.type === 'qq.forward');
   assert.match(forward.text, /共 10 帧.*原图 31 帧.*超过上限.*关键帧/);
   assert.equal(forward.blobs.length, 3);
+  const records = await f.world.webUi().invoke('sense', 'getAnimationDiagnostics', []);
+  assert.deepEqual(records.map((r: any) => r.outcome), ['关键帧', '全部画面', '全部画面', '关键帧']);
+  assert.ok(forward.text.includes(records[0].text));
+  assert.ok(full.text.includes(records[2].text));
+  assert.ok(preview.text.includes(records[3].text));
   assert.equal(new Set(forward.blobs.map((b: any) => b.name)).size, 3);
   assert.deepEqual(f.events.find(e => e.type === 'qq.animation').blobs[0].bytes, gif);
 });
