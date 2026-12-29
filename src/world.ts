@@ -287,7 +287,7 @@ export class QQWorld implements World {
     this.fileDirAbs = resolveConfiguredDir(this.config.fileDir, mediaRoot, join(mediaRoot, 'files'));
     this.videoDirAbs = resolveConfiguredDir(this.config.vision.videoDir, mediaRoot, join(mediaRoot, 'videos'));
     this.vision = new Vision(this.config.vision, consoleLogger(), '', undefined, undefined,
-      buildFfmpegCandidates(this.config.asr.ffmpegPath, this.packageDir));
+      buildFfmpegCandidates(this.config.asr.ffmpegPath, this.packageDir), this.config.asr.ffmpegPath);
   }
 
   // ---- 生命周期 ----
@@ -437,7 +437,7 @@ export class QQWorld implements World {
       return m.ok ? { endpoint: m.endpoint, apiKey: m.apiKey, model: m.model } : null;
     }, (usage, model) => {
       this.host?.reportUsage(usage, { model, label: '辅助视觉' });
-    }, buildFfmpegCandidates(this.config.asr.ffmpegPath, this.packageDir));
+    }, buildFfmpegCandidates(this.config.asr.ffmpegPath, this.packageDir), this.config.asr.ffmpegPath);
     this.stickers = new StickerStore(
       this.stickerDirAbs || this.emojiDirAbs || join(this.dataDir || this.packageDir, 'emoji'),
       this.config.vision,

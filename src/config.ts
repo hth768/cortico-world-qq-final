@@ -785,7 +785,7 @@ export const QQ_CONFIG_GROUP: ConfigGroup = {
             'worlds.qqbot.vision.endpoint': { type: 'string', title: '辅助视觉·模型地址', 'x-hot': false, description: 'VLM 的 OpenAI 兼容地址（如 https://api.deepseek.com/v1）。开启辅助视觉后必填。' },
       'worlds.qqbot.vision.apiKeySecret': { type: 'string', title: '辅助视觉·密钥名', 'x-hot': false, description: '密钥在密钥库（部署 .env）里的名字，如 DEEPSEEK_API_KEY；值由框架 secret() 读取，不写在本插件里。开启辅助视觉后必填。' },
 'worlds.qqbot.vision.model': { type: 'string', title: 'VLM 模型', 'x-hot': false, description: '描述图片用的视觉模型名。开启辅助视觉后必填。' },
-      'worlds.qqbot.vision.animationEnabled': { type: 'boolean', title: '动图理解', 'x-hot': true, description: '用「语音收发」设置的 FFmpeg 处理 GIF、动态 WebP 和 APNG。主模型识图和辅助视觉均可使用，抽帧失败时沿用静态预览。默认关闭。' },
+      'worlds.qqbot.vision.animationEnabled': { type: 'boolean', title: '动图理解', 'x-hot': true, description: 'GIF 优先使用「语音收发」中指定的 FFmpeg，路径留空或解码失败时使用内置 sharp。动态 WebP 和 APNG 仍需 FFmpeg。主模型识图和辅助视觉均可使用。默认关闭。' },
       'worlds.qqbot.vision.animationMode': { type: 'string', enum: ['keyframes', 'full'], title: '动图识别模式', 'x-hot': true, description: '关键帧模式保留首尾和变化明显的画面，生成一张拼图。完整模式按帧序生成多张拼图，可能增加视觉用量。' },
       'worlds.qqbot.vision.animationFramesPerSheet': { type: 'integer', minimum: 2, maximum: 12, title: '每张拼图最多帧数', 'x-hot': true, description: '范围 2～12，默认 6。关键帧模式下也是整张动图的抽帧数量上限，设为 2 时只看首尾。' },
       'worlds.qqbot.vision.animationMaxFrames': { type: 'integer', minimum: 2, maximum: 120, title: '完整模式帧数上限', 'x-hot': true, description: '范围 2～120，默认 60。超过上限时从整段选择关键帧，消息中注明实际抽帧数。' },
@@ -1005,7 +1005,7 @@ export const QQ_ASR_GROUP: ConfigGroup = {
     },
     'worlds.qqbot.asr.ffmpegPath': {
       type: 'string', title: 'ffmpeg 路径', 'x-hot': false,
-      description: '动图和视频抽帧、表情压缩、通用语音解码共用的 FFmpeg 路径。留空时依次查找 PATH 和 node_modules/ffmpeg-static。Windows 可填写 ffmpeg.exe 的完整路径。QQ 的 SILK 语音由内置解码器处理。',
+      description: '动图和视频抽帧、表情压缩、通用语音解码共用的 FFmpeg 路径。GIF 优先使用指定程序，留空或失败时用内置 sharp。其他功能留空时依次查找 PATH 和 node_modules/ffmpeg-static。Windows 可填写 ffmpeg.exe 的完整路径。QQ 的 SILK 语音由内置解码器处理。',
     },
     'worlds.qqbot.asr.transcribeTimeout': {
       type: 'integer', title: '识别超时(毫秒)', minimum: 1000, maximum: 600000, 'x-hot': false,

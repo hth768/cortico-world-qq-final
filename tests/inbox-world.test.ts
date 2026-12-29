@@ -1678,7 +1678,7 @@ test('动画表情归档原始双帧 GIF，消息只携带 JPEG 预览和原件�
   assert.equal(animationMime(Buffer.concat([png.subarray(0, 33), animationControl, png.subarray(33)])), 'image/apng');
 });
 
-test('动图理解缺少 FFmpeg 时回退首帧，保留原件，静态图按原样处理', async t => {
+test('缺少 FFmpeg 时 GIF 内置解码，保留原件，静态图按原样处理', async t => {
   const f = fixture(t, 'passive');
   f.config.vision.animationEnabled = true;
   f.world.vision.ffmpeg = ['qq-final-no-such-ffmpeg-binary'];
@@ -1687,15 +1687,14 @@ test('动图理解缺少 FFmpeg 时回退首帧，保留原件，静态图按原
   await f.deliver(message(50, { message: [1, 2].map(id => ({ type: 'image', data: { url: 'https://example.com/' + id } })) }));
   assert.deepEqual(f.events.find(e => e.type === 'qq.animation').blobs[0].bytes, doubleFrameGif);
   const result = f.wakes()[0];
-  assert.doesNotMatch(result.text, /动图抽帧/);
-  assert.match(result.text, /仅提供静态预览/);
-  assert.match(result.text, /找不到可用的 FFmpeg/);
+  assert.match(result.text, /GIF.*内置解码.*动图抽帧，共 2 帧.*已包含全部画面/);
+  assert.doesNotMatch(result.text, /静态预览|FFmpeg/);
   const reports = await f.world.webUi().invoke('sense', 'getAnimationDiagnostics', []);
   assert.equal(reports.length, 1, '正常 PNG 不生成动图提示');
-  assert.equal(reports[0].outcome, '静态预览');
+  assert.equal(reports[0].outcome, '全部画面');
   assert.ok(result.text.includes(reports[0].text));
   assert.doesNotMatch(JSON.stringify(reports), /example\.com|qq-final-no-such-ffmpeg-binary/);
-  assert.deepEqual(await Promise.all(result.blobs.map(async (b: any) => (await sharp(b.bytes).metadata()).width)), [1, 37]);
+  assert.deepEqual(await Promise.all(result.blobs.map(async (b: any) => (await sharp(b.bytes).metadata()).width)), [644, 37]);
 });
 
 test('动图诊断区分静态缩略图、单帧文件和并发占满，引用沿用动图标记', async t => {
@@ -1749,9 +1748,9 @@ test('动图未下载和不可见时在消息里说明原因，扩展页只保�
   assert.ok(f.wakes().at(-1).text.includes(records[0].text));
 });
 
-test('动图开关即时生效，FFmpeg 预览覆盖聊天、引用和转发，保留原图并按模型选格式', { skip: !process.env.QQ_TEST_FFMPEG }, async t => {
-  const f = fixture(t, 'passive', { asr: { mode: 'off', ffmpegPath: process.env.QQ_TEST_FFMPEG } });
-  assert.equal(f.world.vision.ffmpeg[0], process.env.QQ_TEST_FFMPEG);
+test('动图开关即时生效，内置 GIF 预览覆盖聊天、引用和转发，保留原图并按模型选格式', async t => {
+  const f = fixture(t, 'passive', { asr: { mode: 'off' } });
+  f.world.vision.ffmpeg = [];
   assert.equal(f.config.vision.enabled, false);
   assert.equal(f.config.vision.videoEnabled, false);
   const sticker = { type: 'sticker', data: { url: 'https://gchat.qpic.cn/test.jpg' } };
@@ -1782,8 +1781,8 @@ test('动图开关即时生效，FFmpeg 预览覆盖聊天、引用和转发，�
   assert.equal((await sharp(still.blobs[0].bytes).metadata()).width, 1);
 });
 
-test('辅助视觉和主动重看都能按顺序看动图，主模型已经收到拼图时直接复用', { skip: !process.env.QQ_TEST_FFMPEG }, async t => {
-  const f = fixture(t, 'passive', { inputMinIntervalSec: 0, asr: { ffmpegPath: process.env.QQ_TEST_FFMPEG },
+test('辅助视觉和主动重看都能按顺序看动图，主模型已经收到拼图时直接复用', async t => {
+  const f = fixture(t, 'passive', { inputMinIntervalSec: 0,
     vision: { enabled: true, animationEnabled: true } });
   const url = 'https://gchat.qpic.cn/anim';
   const requests: any[] = [];
@@ -1813,12 +1812,10 @@ test('辅助视觉和主动重看都能按顺序看动图，主模型已经收�
   assert.deepEqual(requests[2], body);
   f.world.vision.ffmpeg = ['qq-final-no-such-ffmpeg-binary'];
   await f.world.vision.viewImage(url);
-  assert.doesNotMatch(requests[3][0].text, /动图抽帧/);
-  const still = Buffer.from(requests[3][1].image_url.url.split(',')[1], 'base64');
-  assert.equal((await sharp(still).metadata()).width, 1);
+  assert.deepEqual(requests[3], body);
   const view = f.world.tools().find((tool: any) => tool.name === 'qq_view_image');
   const rechecked = await view.handler({}, {});
-  assert.match(rechecked, /动图诊断 D3.*重看.*辅助视觉.*找不到可用的 FFmpeg/);
+  assert.match(rechecked, /动图诊断 D3.*重看.*辅助视觉.*GIF.*内置解码.*共 2 帧/);
   const records = await f.world.webUi().invoke('sense', 'getAnimationDiagnostics', []);
   assert.ok(rechecked.includes(records[0].text));
   assert.doesNotMatch(JSON.stringify(records), /黑色变为白色|example|qpic/);
@@ -1835,9 +1832,10 @@ async function flashGif() {
     .gif({ delay: Array(31).fill(100), keepDuplicateFrames: true }).toBuffer();
 }
 
-test('关键帧捕捉短暂变化，完整模式按序交付所有 31 帧，超出上限时明确标注', { skip: !process.env.QQ_TEST_FFMPEG }, async t => {
-  const f = fixture(t, 'passive', { inputMinIntervalSec: 0, asr: { ffmpegPath: process.env.QQ_TEST_FFMPEG },
+test('无 FFmpeg 时关键帧捕捉短暂变化，完整模式按序交付所有 31 帧，超出上限时明确标注', async t => {
+  const f = fixture(t, 'passive', { inputMinIntervalSec: 0,
     vision: { animationEnabled: true } });
+  f.world.vision.ffmpeg = [];
   const gif = await flashGif();
   const sticker = { type: 'sticker', data: { url: 'https://gchat.qpic.cn/sample.jpg' } };
   f.world.fetchBytes = async () => gif;
@@ -1886,9 +1884,10 @@ test('关键帧捕捉短暂变化，完整模式按序交付所有 31 帧，超�
   assert.deepEqual(f.events.find(e => e.type === 'qq.animation').blobs[0].bytes, gif);
 });
 
-test('辅助视觉、转发、主动重看在一次模型请求中按序附带全部动图拼图', { skip: !process.env.QQ_TEST_FFMPEG }, async t => {
-  const f = fixture(t, 'passive', { asr: { ffmpegPath: process.env.QQ_TEST_FFMPEG },
+test('辅助视觉、转发、主动重看在一次模型请求中按序附带全部动图拼图', async t => {
+  const f = fixture(t, 'passive', {
     vision: { enabled: true, animationEnabled: true, animationMode: 'full', animationFramesPerSheet: 8 } });
+  f.world.vision.ffmpeg = [];
   const gif = await flashGif();
   const url = 'https://gchat.qpic.cn/flash';
   const requests: any[] = [];
@@ -1916,16 +1915,113 @@ test('辅助视觉、转发、主动重看在一次模型请求中按序附带�
   assert.match(f.events.find(e => e.type === 'qq.forward').text, /出现红色/);
 });
 
-test('真实 FFmpeg 对平滑渐变等距抽取 6 帧包含首尾，支持 APNG 和动态 WebP', { skip: !process.env.QQ_TEST_FFMPEG }, async t => {
+test('内置 GIF 解码依次合成透明局部帧，保留上一帧、复原与清背景后无残影', async t => {
+  const f = fixture(t, 'passive', { vision: { animationEnabled: true, animationMode: 'full' } });
+  f.world.vision.ffmpeg = [];
+  // 4×1 透明画布，每帧只写一个新像素。第 2 帧复原，第 3 帧清背景。
+  const delta = Buffer.from('47494638396104000100810000ffffffff000000ff000000ff' +
+    '21f904050a0000002c00000000010001000002024c0100' +
+    '21f9040d0a0000002c0100000001000100000202540100' +
+    '21f904090a0000002c02000000010001000002025c0100' +
+    '21f904050a0000002c03000000010001000002025401003b', 'hex');
+  const sheet = await f.world.vision.previewAnimation(delta, 'image/png');
+  assert.match(sheet.hint, /共 4 帧.*已包含全部画面/);
+  const { data, info } = await sharp(sheet.images[0]).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+  const pixels = Array.from({ length: 4 }, (_, i) => [40, 120, 200, 280].map(x => {
+    const offset = ((Math.floor(i / 2) * 324 + 160) * info.width + i % 2 * 324 + x) * 3;
+    return data.toString('hex', offset, offset + 3);
+  }));
+  const white = 'ffffff', red = 'ff0000', green = '00ff00', blue = '0000ff';
+  assert.deepEqual(pixels, [
+    [red, white, white, white], [red, green, white, white],
+    [red, white, blue, white], [red, white, white, green],
+  ]);
+});
+
+test('长 GIF 的关键帧跨批读取，保留首尾和正确的时间顺序', async t => {
+  const f = fixture(t, 'passive', { vision: { animationEnabled: true } });
+  f.world.vision.ffmpeg = [];
+  const raw = Buffer.concat(Array.from({ length: 91 }, (_, i) => Buffer.alloc(16 * 16 * 3, 2 * i)));
+  const gif = await sharp(raw, { raw: { width: 16, height: 16 * 91, channels: 3, pageHeight: 16 } })
+    .gif({ delay: Array(91).fill(80), interFrameMaxError: 0, interPaletteMaxError: 0, keepDuplicateFrames: true }).toBuffer();
+  assert.equal((await sharp(gif).metadata()).pages, 91);
+  const sheet = await f.world.vision.previewAnimation(gif, 'image/png');
+  assert.match(sheet.hint, /共 6 帧.*原图 91 帧/);
+  const { data, info } = await sharp(sheet.images[0]).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+  for (let i = 0; i < 6; i++) {
+    const offset = ((Math.floor(i / 3) * 324 + 160) * info.width + i % 3 * 324 + 160) * 3;
+    assert.ok(Math.abs(data[offset] - 36 * i) < 3, '跨批选帧 ' + i);
+  }
+  f.config.vision.animationFramesPerSheet = 2;
+  const ends = await f.world.vision.previewAnimation(gif, 'image/png');
+  const pair = await sharp(ends.images[0]).removeAlpha().raw().toBuffer();
+  assert.equal(pair[0], 0);
+  assert.equal(pair.at(-1), 180);
+});
+
+test('GIF 两种解码方式均不可用时保留原件和静态首帧，诊断不泄露内部错误', async t => {
+  const f = fixture(t, 'passive', { vision: { animationEnabled: true } });
+  f.world.vision.ffmpeg = ['qq-final-no-such-ffmpeg-binary'];
+  f.world.fetchBytes = async () => doubleFrameGif;
+  const fail = t.mock.method(sharp.prototype, 'timeout', () => { throw new Error('private-libvips-detail'); });
+  await f.deliver(message(636, { message: [{ type: 'image', data: { url: 'https://example.com/a' } }] }));
+  fail.mock.restore();
+  const result = f.wakes()[0];
+  assert.match(result.text, /内置解码失败.*仅提供静态预览.*找不到可用的 FFmpeg/);
+  assert.doesNotMatch(result.text, /private-libvips-detail|qq-final-no-such-ffmpeg/);
+  assert.equal((await sharp(result.blobs[0].bytes).metadata()).width, 1);
+  assert.deepEqual(f.events.find(e => e.type === 'qq.animation').blobs[0].bytes, doubleFrameGif);
+});
+
+test('指定 FFmpeg 不存在或无法解码时直接降级 sharp，聊天、引用和辅助视觉保留多帧', async t => {
+  const gif = await flashGif();
+  for (const bin of ['qq-final-no-such-ffmpeg-binary', process.execPath]) {
+    const f = fixture(t, 'passive', { asr: { ffmpegPath: '  ' + bin + '  ' },
+      vision: { animationEnabled: true, animationMode: 'full', enabled: true } });
+    f.world.fetchBytes = async () => gif;
+    let count = 0;
+    f.world.vision.describe = async (preview: any) => { count = preview.images.length; return '出现红色'; };
+    await f.deliver(message(638, { message: [{ type: 'image', data: { url: 'https://example.com/test.gif' } }] }));
+    const result = f.wakes()[0];
+    assert.match(result.text, /FFmpeg.*已改用内置解码（sharp）.*共 31 帧.*6 张拼图/);
+    assert.ok(!result.text.includes(bin));
+    assert.equal(result.blobs.length, 6);
+    assert.equal(count, 6);
+    const quoted = await f.world.resolveQuoted(638, f.world.ensureConv('group', 12345));
+    assert.match(quoted.text, /已改用内置解码（sharp）/);
+    assert.deepEqual(quoted.blobs.map((b: any) => b.bytes), result.blobs.map((b: any) => b.bytes));
+  }
+});
+
+test('留空路径时内置 GIF 解码失败可改用自动发现的 FFmpeg', { skip: !process.env.QQ_TEST_FFMPEG }, async t => {
+  const f = fixture(t, 'passive', { asr: { ffmpegPath: '  ' }, vision: { animationEnabled: true } });
+  f.world.vision.ffmpeg = [process.env.QQ_TEST_FFMPEG];
+  const gif = await flashGif();
+  f.world.fetchBytes = async () => gif;
+  const fail = t.mock.method(sharp.prototype, 'timeout', () => { throw new Error('模拟内置解码失败'); });
+  await f.deliver(message(639, { message: [{ type: 'image', data: { url: 'https://example.com/fallback' } }] }));
+  fail.mock.restore();
+  const result = f.wakes()[0];
+  assert.match(result.text, /GIF.*内置解码失败，已用 FFmpeg.*共 6 帧.*原图 31 帧/);
+  assert.equal(result.blobs.length, 1);
+});
+
+test('指定真实 FFmpeg 时优先使用它抽取 GIF 关键帧，并继续支持 APNG 和动态 WebP', { skip: !process.env.QQ_TEST_FFMPEG }, async t => {
   const { spawnSync } = await import('node:child_process');
   const bin = process.env.QQ_TEST_FFMPEG!;
   const f = fixture(t, 'passive', { asr: { ffmpegPath: bin }, vision: { animationEnabled: true } });
+  assert.equal(f.world.vision.ffmpeg[0], bin);
   const raw = Buffer.concat(Array.from({length: 11}, (_, i) => Buffer.alloc(16 * 16 * 3, 22 * i)));
   const gif = await sharp(raw, { raw: { width: 16, height: 16 * 11, channels: 3, pageHeight: 16 } })
     .gif({ delay: Array(11).fill(80) }).toBuffer();
-  const sheet = await f.world.vision.previewAnimation(gif);
-  assert.match(sheet.hint, /共 6 帧/);
-  const {data, info} = await sharp(sheet.images[0]).removeAlpha().raw().toBuffer({resolveWithObject: true});
+  const builtin = t.mock.method(sharp.prototype, 'timeout');
+  f.world.fetchBytes = async () => gif;
+  await f.deliver(message(637, { message: [{ type: 'image', data: { url: 'https://example.com/fallback' } }] }));
+  assert.equal(builtin.mock.callCount(), 0);
+  builtin.mock.restore();
+  const result = f.wakes()[0];
+  assert.match(result.text, /GIF · FFmpeg · 动图抽帧，共 6 帧/);
+  const {data, info} = await sharp(result.blobs[0].bytes).removeAlpha().raw().toBuffer({resolveWithObject: true});
   for (let i = 0; i < 6; i++) {
     const x = Math.floor(info.width * (i % 3 + 0.5) / 3);
     const y = Math.floor(info.height * (Math.floor(i / 3) + 0.5) / 2);

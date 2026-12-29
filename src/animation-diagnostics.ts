@@ -13,6 +13,7 @@ export class AnimationDiagnostic {
   source: Source;
   suspected: boolean;
   format = '';
+  decoder = '';
   total?: number;
   extracted = 0;
   downloadFailure = '';
@@ -67,7 +68,7 @@ export class AnimationHistory {
       absent ? '未抽帧' : '未抽帧，仅提供静态预览（1 帧）',
       d.reason,
     ].filter(Boolean).join('，');
-    const text = [route, d.format || '格式未知', result, failure, d.auxiliary].filter(Boolean).join(' · ');
+    const text = [route, d.format || '格式未知', d.decoder, result, failure, d.auxiliary].filter(Boolean).join(' · ');
     this.records.unshift({ id, at: Date.now(), source: d.source, outcome, text });
     if (this.records.length > 20) this.records.pop();
     return '\n[动图诊断 D' + id + ' · ' + d.source + ' · ' + text + ']';

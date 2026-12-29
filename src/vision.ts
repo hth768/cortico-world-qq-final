@@ -41,6 +41,7 @@ export class Vision {
   private inflight = 0;
   private readonly queue: ImageJob[] = [];
   private readonly ffmpeg: string[];
+  private readonly configuredFfmpeg: string;
   private extracting = 0;
   private readonly dataDir: string;
   private readonly seenFile: string;
@@ -72,9 +73,11 @@ export class Vision {
       cacheMissTokens: number;
     }, model: string) => void,
     ffmpeg: string[] = ['ffmpeg'],
+    configuredFfmpeg = '',
   ) {
     this.cfg = cfg;
     this.ffmpeg = ffmpeg;
+    this.configuredFfmpeg = configuredFfmpeg.trim();
     this.log = log.child('vision');
     this.dataDir = dataDir;
     this.seenFile = dataDir ? join(dataDir, 'vision-seen.json') : '';
@@ -90,7 +93,7 @@ export class Vision {
     const reserve = this.cfg.animationEnabled && !skip;
     if (reserve) this.extracting++;
     try {
-      return await animationPreview(bytes, this.ffmpeg, this.cfg, mime, diagnostic, skip);
+      return await animationPreview(bytes, this.ffmpeg, this.cfg, mime, diagnostic, skip, this.configuredFfmpeg);
     } catch (err) {
       diagnostic.reason = err instanceof AnimationError ? err.message : '动图读取或拼图失败';
       this.log.warn('动图抽帧失败，沿用静态预览', { err: String(err) });
