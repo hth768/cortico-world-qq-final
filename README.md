@@ -59,6 +59,8 @@ bot 通过一个工具 `qq_inbox` 按参数操作：
 
 ### 新近消息、清理与唤醒设置
 
+- `qq_inbox(action=read)` 按消息返回 `attachments`。其中 `index` 从 1 起算，对应本次回执中的附件顺序，`name` 是附件名，`handle` 由宿主归档后提供。请按同一条消息的 `meta.platformMessageId` 引用。没有图片附件时，消息会说明下载、解码或配置原因。批量投递也会在各条消息旁标注附件序号。
+
 - `qq_inbox(action=read, conversation="group:群号", order="newest", limit=20)` 按时间正序返回最新一页；整页读取成功后跳过更早积压，并返回 `skipped`、`skippedFrom`、`skippedTo`。读取中断时保留尚未处理的条目。
 - `qq_inbox(action=clear, conversation="group:群号")` 清空一个会话，`conversation="all"` 清空全部，只返回计数；清空同时取消该会话待执行的输入节流投递。
 - `qq_history` 查询本地已投递、已查收归档的记录；积压未读可通过 `qq_inbox` 查看。
@@ -147,7 +149,7 @@ Cortico 的 **QQ（OneBot v11 / NapCat）** World 扩展。以 `fat-fish` 仓库
 | `imageTransport` | `auto` | 图片/表情包发送方式：`auto` 按协议端地址判断，远程 NapCat/SnowLuma 自动用 `base64://`；也可强制 `path` 或 `base64` |
 | `vision.enabled` | `false` | 辅助视觉：用另一个 VLM 描述图片。主模型本身能看图时不必开（两条路会重复花钱） |
 | `vision.endpoint` / `vision.apiKeySecret` / `vision.model` | `""` | 开启辅助视觉后**三项必填**。密钥只写名字（如 `DEEPSEEK_API_KEY`），值放在部署密钥库（.env）里，由框架 `secret()` 读取 |
-| `vision.animationEnabled` | `false` | 动图理解，开关保存后立即生效 |
+| `vision.animationEnabled` | `true` | 动图理解，开关保存后立即生效，保留已保存的关闭设置 |
 | `vision.animationMode` | `keyframes` | 关键帧模式生成一张拼图。选择 `full` 可逐帧生成多张拼图 |
 | `vision.animationFramesPerSheet` | `6` | 每张拼图最多 2～12 帧。关键帧模式也使用此值限制抽帧数，设为 2 时只保留首尾 |
 | `vision.animationMaxFrames` | `60` | 完整模式帧数上限，可设 2～120。超出时覆盖整段选取关键帧，并注明原帧数和实际抽帧数 |
@@ -305,12 +307,12 @@ Cortico 的 **QQ（OneBot v11 / NapCat）** World 扩展。以 `fat-fish` 仓库
 ```
 
 ```json
-{"to":"private:23456","text":"欢迎回来！今天累不累？","voiceEmotion":["开心","温柔"]}
+{"to":"private:23456","text":"欢迎回来！今天累不累？","voiceEmotions":["开心","温柔"]}
 ```
 
 单个情绪名对应整段语音。数组按句对应，最多 8 句，以中文句号、中英文问号、感叹号、分号、中文省略号或换行分句。每句生成一条独立语音，全部合成成功才开始发送。只覆盖本次请求里的 `emotion`，其他 `voiceExtraTts` 参数保留。服务端决定实际的音色与情绪效果。
 
-`voiceFile` 和 `voiceEmotion` 二选一，都可省略 `voice=true`。显式请求文件或情绪时，读取或合成失败会报错，避免意外发出文字。原来的 `voice=true` 用法保持不变。
+`voiceFile`、`voiceEmotion`（整段）和 `voiceEmotions`（逐句）只能选一个，都可省略 `voice=true`。旧版传给 `voiceEmotion` 的数组仍可由扩展处理，使用严格参数校验的接口请改为 `voiceEmotions`。显式请求文件或情绪时，读取或合成失败会报错，避免意外发出文字。原来的 `voice=true` 用法保持不变。
 
 普通文字消息中，`qq_send` 会忽略空白语音文件名、空白情绪名、空情绪数组和 `reply_message_id: 0`。正文中的 `#编号` 仍可用于引用，同一会话中的正负消息编号均有效。
 
@@ -554,7 +556,7 @@ npm 安装包以 `dist/index.js` 为入口，并附带对应版本的 `src/` 源
 - 群成员名片为空时尝试补一次 `get_group_member_info`，但离线名片仍以 NapCat 推送为准。
 - 接收引用时只读取当前账号、当前会话的本地原文。每个插件实例在内存中保留最近 2000 条快照，单条最多 4000 字和 8 张图片引用。原文缺失、编号冲突、重启或引用超时会显示“原消息不可用”。`replyMaxGapSec` 默认 600 秒，设为 0 可取消时间限制。
 - 开启图片附件后，接收 GIF、动态 WebP 和 APNG 时会归档原件。聊天、引用和转发正文带原件 blob 句柄，转发卡片受现有附件大小限制。
-- 在「感知与行动 → 辅助视觉」打开「动图理解」。主模型能识图时只需保留「主模型识图」，无需开启辅助视觉、视频理解或语音。聊天、引用、转发卡片和辅助视觉重看均使用相同设置。
+- 「感知与行动 → 辅助视觉 → 动图理解」默认开启。已保存的关闭设置会保留。主模型能识图时只需保留「主模型识图」，无需开启辅助视觉、视频理解或语音。聊天、引用、转发卡片和辅助视觉重看均使用相同设置。
 - **动图诊断** 位于「动图理解」下方。每次处理动图时，Agent 会在消息或重看结果里收到同一编号（如 `D1`）的诊断。页面每 5 秒自动刷新，也能手动刷新。当前实例在内存中保留最近 20 条，重启后清空。诊断不会额外发到 QQ 聊天。
 - 如果 AI 说只看到一帧，先核对诊断里的实际格式、帧数和提供方式。「关键帧」或「全部画面」会注明拼图数量，一张拼图可包含多帧。「静态预览」会说明开关、解码器或文件本身的情况。「未提供」表示本次没有可用的附件或辅助描述。诊断记录扩展实际处理的结果，无法确认模型最终理解了多少帧。
 - 普通静图不会生成诊断。若文件名含 GIF、APNG 后缀或消息标有动画表情，实际只下载到 JPEG 等静图，诊断会提示检查原图。未取得文件且消息没有动图标记时，无法判断是否为动图。

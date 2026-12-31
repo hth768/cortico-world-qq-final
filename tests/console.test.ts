@@ -132,8 +132,11 @@ test('四个面板用 Cortico 控件完成设置、诊断和事件查看', async
   assert.match(log.querySelector('details').textContent, /D1.*聊天.*31 帧.*<img>/);
   assert.equal(log.querySelector('img'), null);
   assert.equal(log.querySelectorAll('article').length, 2);
-  assert.equal(animate.checked, false);
+  assert.equal(animate.checked, true);
   assert.equal(animate.closest('[hidden], details:not([open])'), null);
+  animate.click(); await settle();
+  assert.deepEqual(writes.at(-1), {group: 'world:qqbot', patch: {'worlds.qqbot.vision.animationEnabled': false}});
+  assert.equal(log.closest('[hidden]'), null);
   animate.click(); await settle();
   assert.deepEqual(writes.at(-1), {group: 'world:qqbot', patch: {'worlds.qqbot.vision.animationEnabled': true}});
   const animBlock = animate.closest('.sense-master')!;

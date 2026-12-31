@@ -2,7 +2,7 @@
   "tools": [
     {
       "name": "qq_inbox",
-      "description": "查 QQ 未读。peek 看积压；read 读正文和附件，newest 成功后丢弃更早未读；clear 清空；plan_check/cancel_check 管理计数提醒。",
+      "description": "查 QQ 未读。peek 看积压；read 读正文和附件，按各条 attachments 对应图片，引用用同条 meta.platformMessageId。newest 成功后丢弃更早未读；clear 清空；plan_check/cancel_check 管理计数提醒。",
       "parameters": {
         "type": "object",
         "properties": {
@@ -99,45 +99,22 @@
             "description": "设 true 合成语音。单独语音不能带 @ 或引用，需另发文字。"
           },
           "voiceFile": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
+            "type": "string",
             "description": "直接发 WAV 语音条。填预制语音目录中的文件名或已有 log:/mem: 音频句柄，不用时留空。"
           },
           "voiceEmotion": {
-            "description": "支持 emotion 的 local/custom 服务。填整段情绪名，或按句号、问号、叹号、分号、省略号或换行分句后逐句给情绪名。与 voiceFile 互斥。",
-            "anyOf": [
-              {
-                "type": "string",
-                "maxLength": 64
-              },
-              {
-                "type": "array",
-                "maxItems": 8,
-                "items": {
-                  "type": "string",
-                  "maxLength": 64
-                }
-              },
-              {
-                "type": "null"
-              }
-            ]
+            "type": "string",
+            "description": "整段语音的情绪名，限支持 emotion 的 local/custom 服务。与 voiceFile、voiceEmotions 互斥。"
+          },
+          "voiceEmotions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "逐句情绪名，按句号、问号、叹号、分号、省略号或换行分句，每句一个，最多 8 句。与 voiceFile、voiceEmotion 互斥。"
           },
           "reply_message_id": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "null"
-              }
-            ],
+            "type": "number",
             "description": "引用同一会话的 #消息编号，也可在 text 中写 #编号。无需引用时留空。"
           },
           "at": {

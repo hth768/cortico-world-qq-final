@@ -445,6 +445,81 @@ test('延迟处理图片和转发，读取时返回附件和原文，无后续�
   assert.equal(f.wakes().length, 0);
 });
 
+function readRows(text: string) {
+  return text.split('\n').filter(line => line.startsWith('{"type":"qq.')).map(line => JSON.parse(line));
+}
+
+test('主动查收 6 条图片消息仅 1 张下载成功，句柄、序号和失败原因逐条对应', async t => {
+  const f = fixture(t);
+  const picture = await sharp({ create: { width: 8, height: 8, channels: 3, background: 'red' } }).png().toBuffer();
+  const push = f.world.host.pushEvent;
+  f.world.host.pushEvent = async (event: any, opts: any) => {
+    const saved = await push(event, opts);
+    return { ...saved, blobs: event.blobs?.map(({ name, mime, fallbackText }: any) =>
+      ({ name, mime, fallbackText, handle: 'log:11223344556677889900.jpg' })) };
+  };
+  f.world.fetchBytes = async (url: string) => url.endsWith('/102') ? picture
+    : url.endsWith('/103') ? Buffer.from('invalid') : null;
+  for (let id = 101; id <= 106; id++) {
+    await f.deliver(message(id, { message: [{ type: 'image', data: {
+      file: 'id.jpg', url: id === 104 ? undefined : 'https://example.com/' + id,
+    } }] }));
+  }
+  const result = await f.call({ action: 'read', conversation: 'group:12345', limit: 10 });
+  const rows = readRows(result.text);
+  assert.equal(rows.length, 6);
+  assert.equal(result.blobs.length, 1);
+  assert.deepEqual(rows.filter(r => r.attachments?.length).map(r => r.meta.platformMessageId), ['102']);
+  assert.deepEqual(rows[1].attachments, [{ index: 1, name: result.blobs[0].name, handle: 'log:11223344556677889900.jpg' }]);
+  assert.match(result.blobs[0].fallbackText, /附件 1.*消息 #102.*图片 1/);
+  assert.match(rows[0].text, /#101.*未附.*下载失败/s);
+  assert.match(rows[2].text, /#103.*未附.*解码失败/s);
+  assert.match(rows[3].text, /#104.*未附.*地址/s);
+  assert.match(rows[5].text, /#106.*未附.*下载失败/s);
+  assert.doesNotMatch(result.text, /example\.com|invalid|"bytes":/);
+  assert.equal(f.wakes().length, 0);
+});
+
+test('查收多图和引用时只按实际附件编号，缺少归档句柄时也能逐一核对', async t => {
+  const f = fixture(t);
+  const png = await sharp({ create: { width: 4, height: 4, channels: 3, background: 'blue' } }).png().toBuffer();
+  const image = { type: 'image', data: { url: 'https://example.com/p' } };
+  f.world.fetchBytes = async (url: string) => url.endsWith('/p') ? png : null;
+  await f.deliver(message(-12, { message: [image] }));
+  await f.deliver(message(13, { message: [{ type: 'reply', data: { id: '-12' } },
+    image, { type: 'image', data: { url: 'https://example.com/missing' } }, image] }));
+  const result = await f.call({ action: 'read', conversation: 'group:12345' });
+  const rows = readRows(result.text);
+  assert.deepEqual(rows.map(row => row.attachments.map((a: any) => a.index)), [[1], [2, 3, 4]]);
+  assert.match(rows[1].text, /图片 2 未附/);
+  assert.equal(new Set(result.blobs.map((b: any) => b.name)).size, 4);
+  assert.match(result.blobs[1].fallbackText, /消息 #13.*引用 #-12 图片 1/);
+  assert.match(result.blobs[3].fallbackText, /消息 #13.*图片 3/);
+  for (const row of rows) for (const ref of row.attachments) {
+    assert.equal(ref.name, result.blobs[ref.index - 1].name);
+    assert.equal(ref.handle, undefined);
+  }
+});
+
+test('批量自动投递保留各条消息的附件区间，中间失败不会挪用后面的图', async t => {
+  const f = fixture(t, 'batch', { batchMaxMessages: 3, idleWakeMinutes: 0 });
+  const png = await sharp({ create: { width: 8, height: 8, channels: 3, background: 'red' } }).png().toBuffer();
+  f.world.fetchBytes = async (url: string) => url.endsWith('/202') ? null : png;
+  for (const id of [201, 202, 203]) {
+    const item = { type: 'image', data: { url: 'https://example.com/' + id } };
+    await f.deliver(message(id, { message: id === 201 ? [item, item] : [item] }));
+  }
+  t.mock.method(f.world.groupReceiver, 'now', () => Date.now() + 7 * 60000 + 1);
+  await f.world.groupReceiver.flushReady();
+  assert.equal(f.wakes().length, 1);
+  const { text, blobs, meta } = f.wakes()[0];
+  assert.match(text, /#201.*本条附件 1～2.*#202.*图片 1 未附.*#203.*本条附件 3/s);
+  assert.equal(blobs.length, 3);
+  assert.deepEqual(meta.messages.map((m: any) => m.attachments?.map((a: any) => a.index)), [[1, 2], undefined, [3]]);
+  assert.match(blobs[2].fallbackText, /附件 3.*消息 #203/);
+  assert.equal(new Set(blobs.map((b: any) => b.name)).size, 3);
+});
+
 test('读取落库失败保留未读，恢复后可以重试；非法数量或会话被拒绝', async (t) => {
   const f = fixture(t);
   await f.deliver(message());
@@ -1641,8 +1716,8 @@ test('时间面板控制 qq.now 精度；旧配置和无效时区都默认到分
 
 const doubleFrameGif = Buffer.from('47494638396101000100800000000000ffffff21f904000a0000002c000000000100010000020244010021f904000a0000002c00000000010001000002024c01003b', 'hex');
 
-test('动画表情归档原始双帧 GIF，消息只携带 JPEG 预览和原件句柄', async t => {
-  const f = fixture(t, 'batch', { batchMaxMessages: 1, idleWakeMinutes: 0 });
+test('明确关闭动图理解后仍归档双帧 GIF，消息只携带静态预览和原件句柄', async t => {
+  const f = fixture(t, 'batch', { batchMaxMessages: 1, idleWakeMinutes: 0, vision: { animationEnabled: false } });
   const gif = doubleFrameGif;
   f.world.fetchBytes = async () => gif;
   const push = f.world.host.pushEvent;
@@ -1678,9 +1753,9 @@ test('动画表情归档原始双帧 GIF，消息只携带 JPEG 预览和原件�
   assert.equal(animationMime(Buffer.concat([png.subarray(0, 33), animationControl, png.subarray(33)])), 'image/apng');
 });
 
-test('缺少 FFmpeg 时 GIF 内置解码，保留原件，静态图按原样处理', async t => {
+test('默认启用动图理解，缺少 FFmpeg 时 GIF 内置解码，保留原件，静态图按原样处理', async t => {
   const f = fixture(t, 'passive');
-  f.config.vision.animationEnabled = true;
+  assert.equal(f.world.config.vision.animationEnabled, true);
   f.world.vision.ffmpeg = ['qq-final-no-such-ffmpeg-binary'];
   const png = await sharp({ create: { width: 37, height: 46, channels: 3, background: 'red' } }).png().toBuffer();
   f.world.fetchBytes = async (url: string) => url.endsWith('/1') ? doubleFrameGif : png;
@@ -2068,12 +2143,28 @@ function voiceFixture(t: TestContext, patch = {}) {
   return { ...f, dir, calls, send, tool };
 }
 
+test('qq_send 参数的类型声明适用于要求显式 type 的函数接口', t => {
+  const { tool } = voiceFixture(t);
+  const schema = tool.parameters;
+  assert.deepEqual(schema.required, ['to']);
+  assert.equal(schema.properties.voiceFile.type, 'string');
+  assert.equal(schema.properties.voiceEmotion.type, 'string');
+  assert.equal(schema.properties.voiceEmotions.type, 'array');
+  assert.equal(schema.properties.voiceEmotions.items.type, 'string');
+  assert.equal(schema.properties.reply_message_id.type, 'number');
+  for (const [key, prop] of Object.entries<any>(schema.properties)) {
+    assert.ok(['string','boolean','number','array'].includes(prop.type), key);
+    assert.equal(prop.anyOf, undefined, key);
+    if (prop.type === 'array') assert.equal(prop.items.type, 'string', key);
+  }
+});
+
 test('qq_send 忽略空语音参数和引用占位 0，保留同会话正负编号校验', async t => {
   const f = voiceFixture(t);
   const fetch = t.mock.method(globalThis, 'fetch', async () => { throw Error('不应合成语音'); });
-  const placeholders = { voice: false, voiceFile: '', voiceEmotion: '', reply_message_id: 0, at: [] };
+  const placeholders = { voice: false, voiceFile: '', voiceEmotion: '', voiceEmotions: [], reply_message_id: 0, at: [] };
   for (const to of ['group:12345', 'private:23456']) {
-    for (const values of [placeholders, { voiceFile: '  ', voiceEmotion: [] }, { voiceFile: null, voiceEmotion: ' ', reply_message_id: null }]) {
+    for (const values of [placeholders, { voiceFile: '  ', voiceEmotion: [], voiceEmotions: null }, { voiceFile: null, voiceEmotion: null, voiceEmotions: ' ', reply_message_id: null }]) {
       const text = '普通文字' + f.calls.length;
       assert.match(await f.send({ to, text, ...values }), /已发送/);
       assert.deepEqual(f.calls.at(-1).message, [{ type: 'text', data: { text } }]);
@@ -2209,14 +2300,15 @@ test('voiceEmotion 单次覆盖和逐句合成均保留全局参数，下一次�
     requests.push({ url, ...JSON.parse(init.body) });
     return new Response(voiceWav(requests.length), {headers:{'Content-Type':'audio/wav'}});
   });
-  await f.send({ text: '你好', voiceEmotion: ' 开心 ' });
+  await f.send({ text: '你好', voiceEmotion: ' 开心 ', voiceEmotions: [] });
   await f.send({ text: '你好', voice: true, voiceEmotion: '害羞' });
   await f.send({ text: '早上好……\n吃饭了吗？', voiceEmotion: ['温柔', '关心'] });
+  await f.send({ text: '在吗？回来了！', voiceEmotion: '', voiceEmotions: ['疑问', '开心'] });
   await f.send({ text: '晚安', voice: true });
-  assert.deepEqual(requests.map(x => x.emotion), ['开心','害羞','温柔','关心','默认']);
-  assert.deepEqual(requests.map(x => x.input), ['你好','你好','早上好……','吃饭了吗？','晚安']);
+  assert.deepEqual(requests.map(x => x.emotion), ['开心','害羞','温柔','关心','疑问','开心','默认']);
+  assert.deepEqual(requests.map(x => x.input), ['你好','你好','早上好……','吃饭了吗？','在吗？','回来了！','晚安']);
   assert.ok(requests.every(r => r.speed === 1.1 && r.url === 'http://127.0.0.1:9880/audio/speech'));
-  assert.equal(f.calls.length, 5);
+  assert.equal(f.calls.length, 7);
   assert.ok(f.calls.every(c => c.message.length === 1 && c.message[0].type === 'record'));
 });
 
@@ -2225,6 +2317,8 @@ test('无效情绪、语音开关、非监听群、合成半途失败均不发�
   const request = t.mock.method(globalThis, 'fetch', async () => request.mock.calls.length
     ? new Response('', { status: 500 }) : new Response(voiceWav()));
   for (const args of [{voiceEmotion: ['']}, {voiceFile: 12}, {voiceEmotion: { model: 'bad' }},
+    {voiceEmotions:'甲'}, {voiceEmotions:['甲'],voiceEmotion:'乙'}, {voiceEmotions:['甲'],voiceFile:'a.wav'},
+    {voiceEmotions:['甲','乙']}, {voiceEmotions:['甲'],voice:false}, {voiceEmotions:['甲'.repeat(65)]},
     {voiceEmotion: ['甲','乙']}, {voiceFile:'a.wav',voiceEmotion:'乙'}, {voice:false,voiceEmotion:'甲'}]) {
     assert.equal((await f.send({text:'一句',...args})).failed, true);
   }

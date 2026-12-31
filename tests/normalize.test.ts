@@ -18,7 +18,9 @@ test('normalizeConfig 补全缺省值且保持对象引用身份（x-hot 生效�
   assert.equal(out.splitByComma, false);
   assert.equal(out.splitCommaMinChars, 20);
   assert.equal(out.voice.ttsFailure, 'stop');
-  assert.equal(out.vision.animationEnabled, false);
+  assert.equal(out.vision.animationEnabled, true);
+  assert.equal(normalizeConfig({ vision: { enabled: false } } as never).vision.animationEnabled, true);
+  assert.equal(normalizeConfig({ vision: { animationEnabled: false } } as never).vision.animationEnabled, false);
   const invalid = normalizeConfig({ vision: { animationMode: 'unknown', animationFramesPerSheet: 0,
     animationMaxFrames: 500 } } as never).vision;
   assert.deepEqual([invalid.animationMode, invalid.animationFramesPerSheet, invalid.animationMaxFrames], ['keyframes', 6, 60]);

@@ -487,7 +487,7 @@ export const QQ_DEFAULTS: QQWorldConfig = {
     maxConcurrent: 3,
     maxBytes: 8_000_000,
     timeoutMs: 30000,
-    animationEnabled: false,
+    animationEnabled: true,
     animationMode: 'keyframes',
     animationFramesPerSheet: 6,
     animationMaxFrames: 60,
@@ -785,7 +785,7 @@ export const QQ_CONFIG_GROUP: ConfigGroup = {
             'worlds.qqbot.vision.endpoint': { type: 'string', title: '辅助视觉·模型地址', 'x-hot': false, description: 'VLM 的 OpenAI 兼容地址（如 https://api.deepseek.com/v1）。开启辅助视觉后必填。' },
       'worlds.qqbot.vision.apiKeySecret': { type: 'string', title: '辅助视觉·密钥名', 'x-hot': false, description: '密钥在密钥库（部署 .env）里的名字，如 DEEPSEEK_API_KEY；值由框架 secret() 读取，不写在本插件里。开启辅助视觉后必填。' },
 'worlds.qqbot.vision.model': { type: 'string', title: 'VLM 模型', 'x-hot': false, description: '描述图片用的视觉模型名。开启辅助视觉后必填。' },
-      'worlds.qqbot.vision.animationEnabled': { type: 'boolean', title: '动图理解', 'x-hot': true, description: 'GIF 优先使用「语音收发」中指定的 FFmpeg，路径留空或解码失败时使用内置 sharp。动态 WebP 和 APNG 仍需 FFmpeg。主模型识图和辅助视觉均可使用。默认关闭。' },
+      'worlds.qqbot.vision.animationEnabled': { type: 'boolean', title: '动图理解', 'x-hot': true, description: '默认开启，主模型识图和辅助视觉均可使用。GIF 优先使用「语音收发」中指定的 FFmpeg，路径留空或解码失败时使用内置 sharp。动态 WebP 和 APNG 仍需 FFmpeg。' },
       'worlds.qqbot.vision.animationMode': { type: 'string', enum: ['keyframes', 'full'], title: '动图识别模式', 'x-hot': true, description: '关键帧模式保留首尾和变化明显的画面，生成一张拼图。完整模式按帧序生成多张拼图，可能增加视觉用量。' },
       'worlds.qqbot.vision.animationFramesPerSheet': { type: 'integer', minimum: 2, maximum: 12, title: '每张拼图最多帧数', 'x-hot': true, description: '范围 2～12，默认 6。关键帧模式下也是整张动图的抽帧数量上限，设为 2 时只看首尾。' },
       'worlds.qqbot.vision.animationMaxFrames': { type: 'integer', minimum: 2, maximum: 120, title: '完整模式帧数上限', 'x-hot': true, description: '范围 2～120，默认 60。超过上限时从整段选择关键帧，消息中注明实际抽帧数。' },
@@ -938,7 +938,7 @@ export const QQ_PATCH_KEYS: string[] = [
     description: '语音供应商（实现方式）：下拉项由 voice.ts 注册的供应商动态生成。native=OneBot 原生 translate_record/tts（零依赖）；breeze=Breeze TTS（需基址、密钥变量和音色 ID）；custom=用配置页填写的模型网址+API Key 对接远程 OpenAI 兼容音频服务；local=本地/自建模型（免 API Key，慢推理可加超时，支持额外参数做声音克隆/设计，如 VoxCPM2 经 vLLM-Omni）；voxcpm=本地 VoxCPM2 TTS 服务（自有接口，音色用自然语言描述，免 API Key，收语音回退 native 识别）。新增供应商只需在 voice.ts 用 registerVoiceProvider 注册。',
   },
   'worlds.qqbot.voice.asr': { type: 'boolean', title: '收语音转文字', 'x-hot': false, description: '控制收到的语音消息是否转写。音频附件回退和视频音轨识别分别由各自设置控制。' },
-  'worlds.qqbot.voice.tts': { type: 'boolean', title: '允许主模型发语音', 'x-hot': false, description: '允许通过 qq_send 合成语音或发送已有的 WAV。支持 emotion 的 local、custom 服务可用 voiceEmotion 逐句选择情绪。' },
+  'worlds.qqbot.voice.tts': { type: 'boolean', title: '允许主模型发语音', 'x-hot': false, description: '允许通过 qq_send 合成语音或发送已有的 WAV。支持 emotion 的 local、custom 服务可用 voiceEmotion 指定整段情绪，或用 voiceEmotions 逐句选择情绪。' },
   'worlds.qqbot.voice.voiceFileDir': { type: 'string', title: '预制语音目录', 'x-hot': true, description: '仅允许读取此目录内的 WAV，最多 16 MiB。相对路径基于部署数据目录，默认 voices。可指定 GPT-SoVITS 的 out 目录，留空禁用本地文件。其他扩展提供的 WAV 附件不依赖该目录。' },
   'worlds.qqbot.voice.ttsFailure': {
     type: 'string', title: '语音发送失败时', enum: ['stop', 'text'], 'x-hot': true,
@@ -1142,7 +1142,7 @@ export function normalizeConfig(raw: QQConfigSection): QQWorldConfig {
   if (typeof vi.maxConcurrent !== 'number' || vi.maxConcurrent < 1) vi.maxConcurrent = QQ_DEFAULTS.vision.maxConcurrent;
   if (typeof vi.maxBytes !== 'number' || vi.maxBytes < 1) vi.maxBytes = QQ_DEFAULTS.vision.maxBytes;
   if (typeof vi.timeoutMs !== 'number' || vi.timeoutMs < 1000) vi.timeoutMs = QQ_DEFAULTS.vision.timeoutMs;
-  if (typeof vi.animationEnabled !== 'boolean') vi.animationEnabled = false;
+  vi.animationEnabled = vi.animationEnabled == null ? QQ_DEFAULTS.vision.animationEnabled : vi.animationEnabled === true;
   if (vi.animationMode !== 'full') vi.animationMode = 'keyframes';
   for (const key of ['animationFramesPerSheet', 'animationMaxFrames'] as const) {
     const v = vi[key];
